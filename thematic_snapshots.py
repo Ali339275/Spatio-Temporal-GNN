@@ -1,0 +1,758 @@
+import re
+from collections import defaultdict
+from typing import Dict, List, Tuple, Optional, Set, Any
+from datetime import datetime
+
+import networkx as nx
+from rdflib import Graph, URIRef, Literal
+from rdflib.namespace import RDF
+import matplotlib.pyplot as plt
+
+# pip install rdflib networkx scipy
+
+
+# 1- Classes and relations URIs from Ontology schema  
+# we use URIRef to create an RDF URI object
+
+SETT = "http://purl.org/sett/vocab#"
+
+URI_TERRITORIAL_UNIT = URIRef(f"{SETT}TerritorialUnit")
+URI_SETT = URIRef(f"{SETT}SeTT")
+URI_THEMATIC_TRAJECTORY = URIRef(f"{SETT}ThematicTrajectory")
+URI_EPISODE = URIRef(f"{SETT}Episode")
+URI_THEME = URIRef(f"{SETT}Theme")
+URI_EVENT = URIRef(f"{SETT}Event")
+URI_SEGMENT = URIRef(f"{SETT}Segment")
+URI_TRANSITION_POINT = URIRef(f"{SETT}TransitionPoint")
+URI_STRUCTURED_TRAJECTORY = URIRef(f"{SETT}StructuredTrajectory")
+URI_RAW_TRAJECTORY = URIRef(f"{SETT}RawTrajectory")
+URI_SLICE = URIRef(f"{SETT}Slice")
+
+P_HAS_SETT = URIRef(f"{SETT}hasSeTT")
+P_HAS_THEMATIC_TRAJECTORY = URIRef(f"{SETT}hasThematicTrajectory")
+P_HAS_EPISODE = URIRef(f"{SETT}hasEpisode")
+P_HAS_THEME = URIRef(f"{SETT}hasTheme")
+P_HAS_EVENT = URIRef(f"{SETT}hasEvent")
+P_HAS_SEGMENT = URIRef(f"{SETT}hasSegment")
+P_HAS_TRANSITION_POINT = URIRef(f"{SETT}hasTransitionPoint")
+P_HAS_INTRINSIC_ATTRIBUTE = URIRef(f"{SETT}hasIntrinsicAttribute")
+P_HAS_ATTRIBUTE_VALUE = URIRef(f"{SETT}hasAttributeValue")
+P_HAS_SEQUENCE_ORDER = URIRef(f"{SETT}hasSequenceOrder")
+P_EPISODE_IS_ANNOTATED_FROM = URIRef(f"{SETT}episodeIsAnnotatedFrom")
+P_EVENT_IS_ANNOTATED_FROM = URIRef(f"{SETT}eventIsAnnotatedFrom")
+P_SEGMENT_IS_CALCULATED_FROM = URIRef(f"{SETT}segmentIsCalculatedFrom")
+P_HAS_SLICE = URIRef(f"{SETT}hasSlice")
+P_MONITORS_INDICATOR = URIRef(f"{SETT}monitorsIndicator")
+
+URI_EPISODE_START_DATE = URIRef(f"{SETT}EpisodeStartDate")
+URI_EPISODE_END_DATE = URIRef(f"{SETT}EpisodeEndDate")
+
+# Predicates that are allowed inside the constrained snapshot.
+SNAPSHOT_FORWARD_PREDICATES = {
+    P_HAS_SETT,
+    P_HAS_THEMATIC_TRAJECTORY,
+    P_HAS_EPISODE,
+    P_HAS_THEME,
+    P_HAS_EVENT,
+    P_HAS_SEGMENT,
+    P_HAS_TRANSITION_POINT,
+    P_HAS_INTRINSIC_ATTRIBUTE,
+    P_HAS_ATTRIBUTE_VALUE,
+    P_HAS_SEQUENCE_ORDER,
+    P_EPISODE_IS_ANNOTATED_FROM,
+    P_EVENT_IS_ANNOTATED_FROM,
+    P_SEGMENT_IS_CALCULATED_FROM,
+    P_HAS_SLICE,
+    P_MONITORS_INDICATOR,
+}
+
+
+# 2- helper functions
+
+
+def short_name(uri) -> str:
+    text = str(uri)
+    if "#" in text:
+        return text.split("#")[-1]
+    return text.rstrip("/").split("/")[-1]
+
+
+
+#If the object is an RDF Literal, return python value
+#if it is not, return it as string 
+def literal_to_python(obj):
+    if isinstance(obj, Literal):
+        try:
+            return obj.toPython()
+        except Exception:
+            return str(obj)
+    return str(obj)
+
+
+
+def node_is_uri(node) -> bool:
+    return isinstance(node, URIRef)
+
+
+def node_is_literal(node) -> bool:
+    return isinstance(node, Literal)
+
+
+def graph_node_id(node) -> str:
+    """
+    Stable node id used inside the NetworkX graph.
+    - URI nodes keep their URI string.
+    - Literal nodes are prefixed so they do not collide with URI strings.
+    """
+    if isinstance(node, URIRef):
+        return str(node)
+    if isinstance(node, Literal):
+        datatype = str(node.datatype) if node.datatype else "none"
+        return f"literal::{str(node)}::{datatype}"
+    return str(node)
+
+
+
+# 3- Load the Evian KG
+
+
+# DEFAULT_TTL_PATH = "./dataset/EnvironmentalDynamics-Autumn-Evian-tracesKG.ttl"
+DEFAULT_TTL_PATH = "./dataset/EnvironmentalDynamics-Spring-Evian-tracesKG.ttl"
+
+# These globals are initialized by initialize_context().
+kg: Optional[Graph] = None
+territories: List[URIRef] = []
+triples_by_subject: Dict[URIRef, List[Tuple[URIRef, URIRef, Any]]] = defaultdict(list)
+triples_by_object: Dict[URIRef, List[Tuple[Any, URIRef, URIRef]]] = defaultdict(list)
+territory_global_order: Dict[URIRef, int] = {}
+
+
+def initialize_context(ttl_path: str = DEFAULT_TTL_PATH, verbose: bool = True) -> None:
+    """
+    Load the RDF graph, build subject/object indexes, collect territories,
+    and initialize the territory ordering used by placeholder space features.
+    """
+    global kg, territories, triples_by_subject, triples_by_object, territory_global_order
+
+    kg = Graph()
+    kg.parse(ttl_path, format="turtle")
+
+    triples_by_subject = defaultdict(list)
+    triples_by_object = defaultdict(list)
+
+    for s, p, o in kg:
+        if node_is_uri(s):
+            triples_by_subject[s].append((s, p, o))
+        if node_is_uri(o):
+            triples_by_object[o].append((s, p, o))
+
+    territories = sorted(set(kg.subjects(RDF.type, URI_TERRITORIAL_UNIT)), key=str)
+    territory_global_order = {territory: i for i, territory in enumerate(territories)}
+
+    if verbose:
+        print(f"Loaded triples: {len(kg)}")
+        print(f"Number of territorial units found: {len(territories)}")
+
+
+
+
+
+
+
+
+# 6- Ontology-guided helper functions
+# to recover the main thematic trajectory structure of SeTT for one territory
+# SETT -> Thematic trajectory -> Episode -> episode order -> episode intervals
+
+def get_sett_nodes_for_territory(territory: URIRef) -> List[URIRef]:
+    return list(kg.objects(territory, P_HAS_SETT))
+
+
+def get_thematic_trajectories(sett_node: URIRef) -> List[URIRef]:
+    return list(kg.objects(sett_node, P_HAS_THEMATIC_TRAJECTORY))
+
+
+def get_episodes_for_thematic_trajectory(tt_node: URIRef) -> List[URIRef]:
+    return list(kg.objects(tt_node, P_HAS_EPISODE))
+
+
+def get_theme_for_thematic_trajectory(tt_node: URIRef) -> List[URIRef]:
+    return list(kg.objects(tt_node, P_HAS_THEME))
+
+def get_event_for_thematic_trajectory(tt_node: URIRef) ->List[URIRef]:
+    return list(kg.objects(tt_node, P_HAS_EVENT))
+
+def get_episode_sequence_order(episode: URIRef) -> Optional[int]:
+    for order_literal in kg.objects(episode, P_HAS_SEQUENCE_ORDER):
+        try:
+            return int(order_literal)
+        except Exception:
+            pass
+    return None
+
+
+def get_episode_time_interval(episode: URIRef) -> Tuple[Optional[str], Optional[str]]:
+    start_value = None
+    end_value = None
+
+    for attr_node in kg.objects(episode, P_HAS_INTRINSIC_ATTRIBUTE):
+        attr_types = set(kg.objects(attr_node, RDF.type))
+
+        if URI_EPISODE_START_DATE in attr_types:
+            values = list(kg.objects(attr_node, P_HAS_ATTRIBUTE_VALUE))
+            if values:
+                start_value = short_name(values[0])
+
+        if URI_EPISODE_END_DATE in attr_types:
+            values = list(kg.objects(attr_node, P_HAS_ATTRIBUTE_VALUE))
+            if values:
+                end_value = short_name(values[0])
+
+    return start_value, end_value
+
+
+
+# 7- Time and space feature construction
+
+# regular expression that looks inside date_text for a sequence of exactly 8 digits
+def parse_compact_date(date_text: Optional[str]) -> Optional[int]:
+    if date_text is None:
+        return None
+    m = re.search(r"(\d{8})", str(date_text))
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def build_time_features(start_text: Optional[str], end_text: Optional[str]) -> List[float]:
+    start_int = parse_compact_date(start_text)
+    end_int = parse_compact_date(end_text)
+
+    if start_int is not None:
+        start_date = datetime.strptime(str(start_int), "%Y%m%d")
+        start_val = float(start_int)
+    else:
+        start_date = None
+        start_val = 0.0
+
+    if end_int is not None:
+        end_date = datetime.strptime(str(end_int), "%Y%m%d")
+        end_val = float(end_int)
+    else:
+        end_date = None
+        end_val = 0.0
+
+    if start_date is not None and end_date is not None:
+        duration_days = float((end_date - start_date).days)
+    else:
+        duration_days = 0.0
+
+    return [start_val, end_val, duration_days]
+
+
+
+def build_space_features(territory: URIRef) -> List[float]:
+    return [float(territory_global_order[territory])]
+
+
+def ensure_context_initialized() -> None:
+    """Ensure the RDF graph context has been initialized before snapshot building."""
+    if kg is None:
+        raise RuntimeError(
+            "Context is not initialized. Call initialize_context(ttl_path=...) before using snapshot functions."
+        )
+
+
+
+# 8- Constrained snapshot extraction
+
+
+def collect_snapshot_nodes(
+    territory: URIRef,
+    sett_node: URIRef,
+    thematic_trajectory: URIRef,
+    episode: URIRef,
+) -> Set[Any]:
+    """
+    Build a focused ontology-guided local subgraph for one
+    (territory, thematic trajectory, episode) tuple.
+
+    This excludes sibling Episode nodes from the same thematic trajectory.
+    """
+
+    #the list of nodes we have decided belong to this snapshot, stores unique elements only
+    selected_nodes: Set[Any] = {territory, sett_node, thematic_trajectory, episode}
+
+    # Keep track of nodes that are directly attached to the target episode.
+    # Only these nodes will be allowed to drive the next expansion step.
+    episode_local_nodes: Set[URIRef] = set()
+    attribute_nodes: Set[URIRef] = set()
+
+    # Include the theme(s) attached to the thematic trajectory.
+    for theme in get_theme_for_thematic_trajectory(thematic_trajectory):
+        if node_is_uri(theme):
+            selected_nodes.add(theme)
+
+    # Include event node(s) attached to the same thematic trajectory.
+    # These events are part of the same local semantic context as the episode.
+    trajectory_events: Set[URIRef] = set()
+    for event in get_event_for_thematic_trajectory(thematic_trajectory):
+        if node_is_uri(event):
+            selected_nodes.add(event)
+            trajectory_events.add(event)
+
+    # Include direct outgoing neighbors from the target episode through allowed predicates.
+    # for _, p, o in triples_by_subject.get(episode, []):
+    #     if p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(o):
+    #         selected_nodes.add(o)
+
+    # Include direct incoming support nodes pointing to the target episode,
+    # the thematic trajectory, the SeTT node, or the territory.
+    # but this does not check if the nodes belongs to the same episode we have or not
+    # incoming_targets = {territory, sett_node, thematic_trajectory, episode}
+    # for target in incoming_targets:
+    #     for s, p, o in triples_by_object.get(target, []):
+    #         if p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(s):
+    #             # Exclude sibling episodes.
+    #             if URI_EPISODE in set(kg.objects(s, RDF.type)) and s != episode:
+    #                 continue
+    #             selected_nodes.add(s)
+
+
+    # 1. Direct outgoing neighbors from the target episode
+
+    for _, p, o in triples_by_subject.get(episode, []):
+        if p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(o):
+            # Exclude sibling episodes if any appear here
+            if URI_EPISODE in set(kg.objects(o, RDF.type)) and o != episode:
+                continue
+            selected_nodes.add(o)
+            episode_local_nodes.add(o)
+
+
+    # 2. Direct incoming neighbors pointing to the target episode only
+
+    # This allows us to keep nodes like the parent thematic trajectory if needed,
+    # but avoids broad incoming search on territory / sett / thematic trajectory.
+    for s, p, o in triples_by_object.get(episode, []):
+        if p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(s):
+            if URI_EPISODE in set(kg.objects(s, RDF.type)) and s != episode:
+                continue
+            selected_nodes.add(s)
+
+
+    # 3. One extra constrained expansion only from nodes that are
+    #    directly attached to the target episode
+    for node in list(episode_local_nodes):
+        for _, p, o in triples_by_subject.get(node, []):
+            if p not in SNAPSHOT_FORWARD_PREDICATES:
+                continue
+
+            if node_is_uri(o):
+                if URI_EPISODE in set(kg.objects(o, RDF.type)) and o != episode:
+                    continue
+                selected_nodes.add(o)
+                if p == P_HAS_INTRINSIC_ATTRIBUTE:
+                    attribute_nodes.add(o)
+            elif p == P_HAS_ATTRIBUTE_VALUE and node_is_literal(o):
+                selected_nodes.add(o)
+
+        for s, p, o in triples_by_object.get(node, []):
+            if p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(s):
+                if URI_EPISODE in set(kg.objects(s, RDF.type)) and s != episode:
+                    continue
+                selected_nodes.add(s)
+
+    # 4. One more constrained expansion from discovered attribute nodes
+    #    so we also include their literal values connected by hasAttributeValue.
+    for attr_node in list(attribute_nodes):
+        for _, p, o in triples_by_subject.get(attr_node, []):
+            if p == P_HAS_ATTRIBUTE_VALUE and node_is_literal(o):
+                selected_nodes.add(o)
+            elif p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(o):
+                selected_nodes.add(o)
+
+    # 5. Expand the event branch attached to the same thematic trajectory.
+    #    This includes: event -> eventIsAnnotatedFrom -> annotated node ->
+    #    intrinsic attributes -> literal values.
+    event_local_nodes: Set[URIRef] = set()
+    event_attribute_nodes: Set[URIRef] = set()
+
+    for event in list(trajectory_events):
+        for _, p, o in triples_by_subject.get(event, []):
+            if p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(o):
+                selected_nodes.add(o)
+                event_local_nodes.add(o)
+
+        for s, p, o in triples_by_object.get(event, []):
+            if p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(s):
+                selected_nodes.add(s)
+
+    for node in list(event_local_nodes):
+        for _, p, o in triples_by_subject.get(node, []):
+            if p not in SNAPSHOT_FORWARD_PREDICATES:
+                continue
+
+            if node_is_uri(o):
+                selected_nodes.add(o)
+                if p == P_HAS_INTRINSIC_ATTRIBUTE:
+                    event_attribute_nodes.add(o)
+            elif p == P_HAS_ATTRIBUTE_VALUE and node_is_literal(o):
+                selected_nodes.add(o)
+
+        for s, p, o in triples_by_object.get(node, []):
+            if p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(s):
+                selected_nodes.add(s)
+
+    for attr_node in list(event_attribute_nodes):
+        for _, p, o in triples_by_subject.get(attr_node, []):
+            if p == P_HAS_ATTRIBUTE_VALUE and node_is_literal(o):
+                selected_nodes.add(o)
+            elif p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(o):
+                selected_nodes.add(o)
+
+    return selected_nodes
+
+
+def build_snapshot_graph(sub_nodes: Set[Any]) -> nx.MultiDiGraph:
+    """
+    Build a constrained local directed multi-graph from selected URI nodes.
+    Only selected ontology predicates are preserved.
+    """
+
+    G = nx.MultiDiGraph()
+
+    for node in sub_nodes:
+        node_id = graph_node_id(node)
+
+        if node_is_uri(node):
+            node_types = [short_name(t) for t in kg.objects(node, RDF.type)]
+            G.add_node(
+                node_id,
+                node_uri=str(node),
+                node_label=short_name(node),
+                node_types=node_types,
+                node_kind="uri",
+            )
+        elif node_is_literal(node):
+            datatype = str(node.datatype) if node.datatype else None
+            python_value = literal_to_python(node)
+            literal_type_label = "Literal"
+            if datatype:
+                literal_type_label = f"Literal::{short_name(datatype)}"
+            G.add_node(
+                node_id,
+                node_uri=None,
+                node_label=str(node),
+                node_types=[literal_type_label],
+                node_kind="literal",
+                literal_value=python_value,
+                literal_datatype=datatype,
+            )
+
+    for s, p, o in kg:
+        if p not in SNAPSHOT_FORWARD_PREDICATES:
+            continue
+        if s not in sub_nodes or o not in sub_nodes:
+            continue
+        if not node_is_uri(s):
+            continue
+        if not (node_is_uri(o) or node_is_literal(o)):
+            continue
+
+        G.add_edge(
+            graph_node_id(s),
+            graph_node_id(o),
+            key=str(p),
+            predicate=str(p),
+            predicate_label=short_name(p),
+        )
+
+    return G
+
+
+def get_territory_local_index(G: nx.MultiDiGraph, territory: URIRef) -> int:
+    territory_uri = graph_node_id(territory)
+    node_list = list(G.nodes())
+    if territory_uri not in node_list:
+        raise ValueError(f"Territory {territory_uri} not found inside its own snapshot graph.")
+    return node_list.index(territory_uri)
+
+
+
+
+def build_thematic_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose: bool = True) -> dict:
+    """
+    Build the fine-grained thematic snapshot representation:
+        snapshots[territory_id][trajectory_id][episode_index] = snapshot_record
+
+    Also build:
+        flat_snapshots
+        aggregated_inputs
+        snapshots_sorted
+        aggregated_inputs_sorted
+
+    Returns a dictionary containing all these containers, plus the loaded KG and territories.
+    """
+    initialize_context(ttl_path=ttl_path, verbose=verbose)
+    ensure_context_initialized()
+
+    snapshots: Dict[str, Dict[str, Dict[int, dict]]] = defaultdict(lambda: defaultdict(dict))
+    flat_snapshots: List[dict] = []
+    aggregated_inputs: Dict[str, Dict[int, dict]] = defaultdict(
+        lambda: defaultdict(lambda: {"theme_snapshot_refs": []})
+    )
+
+    for territory in territories: #global value
+        territory_id = str(territory)
+
+        sett_nodes = get_sett_nodes_for_territory(territory)
+
+        for sett_node in sett_nodes:
+            thematic_trajectories = get_thematic_trajectories(sett_node)
+
+            for tt_node in thematic_trajectories:
+                trajectory_id = str(tt_node)
+                theme_nodes = get_theme_for_thematic_trajectory(tt_node)
+                theme_id = str(theme_nodes[0]) if theme_nodes else None
+
+                episodes = get_episodes_for_thematic_trajectory(tt_node)
+
+                for episode in episodes:
+                    episode_index = get_episode_sequence_order(episode)
+                    if episode_index is None:
+                        episode_index = 999999
+
+                    start_text, end_text = get_episode_time_interval(episode)
+                    time_features = build_time_features(start_text, end_text)
+                    # space_features = build_space_features(territory)
+
+                    sub_nodes = collect_snapshot_nodes(
+                        territory=territory,
+                        sett_node=sett_node,
+                        thematic_trajectory=tt_node,
+                        episode=episode,
+                    )
+
+                    G_u_theta_t = build_snapshot_graph(sub_nodes)
+                    territory_local_index = get_territory_local_index(G_u_theta_t, territory)
+
+                    snapshot_record = {
+                        "graph": G_u_theta_t,
+                        "territory_local_index": territory_local_index,
+                        "territory_id": territory_id,
+                        "trajectory_id": trajectory_id,
+                        "episode_id": str(episode),
+                        "theme_id": theme_id,
+                        "sett_id": str(sett_node),
+                        "time_features": time_features,
+                        # "space_features": space_features,
+                        "episode_start": start_text,
+                        "episode_end": end_text,
+                    }
+
+                    snapshots[territory_id][trajectory_id][episode_index] = snapshot_record
+                    flat_snapshots.append(snapshot_record)
+                    aggregated_inputs[territory_id][episode_index]["theme_snapshot_refs"].append(snapshot_record)
+
+    snapshots_sorted: Dict[str, Dict[str, List[dict]]] = {}
+    for territory_id, trajectory_dict in snapshots.items():
+        snapshots_sorted[territory_id] = {}
+        for trajectory_id, episode_dict in trajectory_dict.items():
+            ordered_records = [episode_dict[k] for k in sorted(episode_dict.keys())]
+            snapshots_sorted[territory_id][trajectory_id] = ordered_records
+
+    aggregated_inputs_sorted: Dict[str, List[dict]] = {}
+    for territory_id, episode_dict in aggregated_inputs.items():
+        aggregated_inputs_sorted[territory_id] = [episode_dict[k] for k in sorted(episode_dict.keys())]
+
+    return {
+        "kg": kg,
+        "territories": territories,
+        "snapshots": snapshots,
+        "flat_snapshots": flat_snapshots,
+        "aggregated_inputs": aggregated_inputs,
+        "snapshots_sorted": snapshots_sorted,
+        "aggregated_inputs_sorted": aggregated_inputs_sorted,
+    }
+
+
+
+def print_thematic_snapshot_summary(snapshots_sorted: Dict[str, Dict[str, List[dict]]], aggregated_inputs_sorted: Dict[str, List[dict]], example_territory_id: str) -> None:
+    total_trajectory_rows = sum(len(v) for v in snapshots_sorted.values())
+    total_snapshot_cells = sum(len(ep_list) for trajs in snapshots_sorted.values() for ep_list in trajs.values())
+
+    print(f"Total territory rows in snapshot container: {len(snapshots_sorted)}")
+    print(f"Total thematic trajectory rows in snapshot container: {total_trajectory_rows}")
+    print(f"Total snapshot cells created: {total_snapshot_cells}")
+
+    print(f"\nExample territory row: {example_territory_id}")
+
+    for trajectory_id, records in snapshots_sorted[example_territory_id].items():
+        print(f"  Thematic trajectory: {trajectory_id}")
+        for i, rec in enumerate(records, start=1):
+            print(f"    Episode slot {i}")
+            print(f"      theme_id              = {rec['theme_id']}")
+            print(f"      episode_id            = {rec['episode_id']}")
+            print(f"      territory_local_index = {rec['territory_local_index']}")
+            print(f"      episode_start         = {rec['episode_start']}")
+            print(f"      episode_end           = {rec['episode_end']}")
+            print(f"      time_features         = {rec['time_features']}")
+            # print(f"      space_features        = {rec['space_features']}")
+            print(f"      graph_nodes           = {rec['graph'].number_of_nodes()}")
+            print(f"      graph_edges           = {rec['graph'].number_of_edges()}")
+
+    print(f"\nAggregated episode groups for territory {example_territory_id}:")
+    for i, group in enumerate(aggregated_inputs_sorted[example_territory_id], start=1):
+        print(f"  Episode index group {i}: {len(group['theme_snapshot_refs'])} theme-specific snapshots")
+
+
+
+# 12- Plot snapshot
+
+
+def plot_snapshot(
+    snapshot_record,
+    figsize=(12, 8),
+    with_edge_labels=True,
+    node_size=1800,
+    font_size=9,
+    seed=42
+):
+    G = snapshot_record["graph"]
+    territory_local_index = snapshot_record["territory_local_index"]
+    territory_id = snapshot_record["territory_id"]
+    episode_id = snapshot_record["episode_id"]
+
+    node_list = list(G.nodes())
+    territory_node = node_list[territory_local_index]
+
+    node_labels = {}
+    for n, data in G.nodes(data=True):
+        label = data.get("node_label", n)
+        node_types = data.get("node_types", [])
+        if node_types:
+            node_labels[n] = f"{label}\n[{', '.join(node_types[:2])}]"
+        else:
+            node_labels[n] = label
+
+    node_colors = []
+    for n in G.nodes():
+        if n == territory_node:
+            node_colors.append("tomato")
+        else:
+            node_colors.append("lightblue")
+
+    pos = nx.spring_layout(G, seed=seed)
+
+    plt.figure(figsize=figsize)
+    nx.draw_networkx_nodes(
+        G,
+        pos,
+        node_color=node_colors,
+        node_size=node_size,
+        edgecolors="black",
+        linewidths=0.8
+    )
+    nx.draw_networkx_labels(
+        G,
+        pos,
+        labels=node_labels,
+        font_size=font_size
+    )
+    nx.draw_networkx_edges(
+        G,
+        pos,
+        arrows=True,
+        arrowstyle="->",
+        arrowsize=14,
+        width=1.3,
+        alpha=0.8
+    )
+
+    if with_edge_labels:
+        edge_labels = {}
+        for u, v, key, data in G.edges(keys=True, data=True):
+            edge_labels[(u, v)] = data.get(
+                "predicate_label",
+                key.split("#")[-1] if "#" in key else key.split("/")[-1]
+            )
+
+        nx.draw_networkx_edge_labels(
+            G,
+            pos,
+            edge_labels=edge_labels,
+            font_size=max(6, font_size - 1),
+            rotate=False
+        )
+
+    plt.title(
+        f"Snapshot graph\nTerritory: {territory_id}\nEpisode: {episode_id}",
+        fontsize=12
+    )
+    plt.axis("off")
+    plt.tight_layout()
+    plt.show()
+
+
+
+def main(ttl_path: str = DEFAULT_TTL_PATH) -> None:
+    containers = build_thematic_snapshot_containers(ttl_path=ttl_path, verbose=True)
+    snapshots_sorted = containers["snapshots_sorted"]
+    aggregated_inputs_sorted = containers["aggregated_inputs_sorted"]
+
+    example_territory_id = "http://purl.org/traces/dataset/geo/FR74005"
+    print_thematic_snapshot_summary(snapshots_sorted, aggregated_inputs_sorted, example_territory_id)
+
+    example_trajectory_id = next(iter(snapshots_sorted[example_territory_id].keys()))
+    example_snapshot = snapshots_sorted[example_territory_id][example_trajectory_id][0]
+    plot_snapshot(example_snapshot)
+
+
+
+# 13- How this will be used later
+
+#
+# - The GNN stage will receive only:
+#       snapshot_record["graph"]
+#
+# - After the GNN outputs embeddings for all nodes in that graph,
+#   we will retrieve the territory embedding using:
+#       snapshot_record["territory_local_index"]
+#
+# - Then we will concatenate:
+#       territory_embedding || time_features || space_features
+#
+# - Finally, we will regroup these first across themes for the same
+#   (territory, episode_index), aggregate them into one territory embedding
+#   per episode step, and then pass the sequence to TTE / THAM.
+
+
+
+# 14- Optional helpers
+
+
+def get_batchable_snapshot_list(snapshots_sorted: Dict[str, Dict[str, List[dict]]]) -> List[dict]:
+    """
+    Flatten the territory x trajectory x episode container into one list.
+    """
+    batch_list = []
+    for territory_id, trajectory_dict in snapshots_sorted.items():
+        for trajectory_id, episode_records in trajectory_dict.items():
+            for rec in episode_records:
+                batch_list.append(rec)
+    return batch_list
+
+
+def get_grouped_theme_snapshots(aggregated_inputs_sorted: Dict[str, List[dict]]) -> Dict[str, List[dict]]:
+    """
+    Each list entry corresponds to one episode step for a territory and
+    contains all theme-specific snapshot records that should later be
+    aggregated before TTE.
+    """
+    return aggregated_inputs_sorted
+
+
+
+if __name__ == "__main__":
+    main()

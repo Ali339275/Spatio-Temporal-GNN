@@ -1,0 +1,68 @@
+﻿@prefix sett: <http://purl.org/sett/vocab#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix rdf4j: <http://rdf4j.org/schema/rdf4j#> .
+@prefix sesame: <http://www.openrdf.org/schema/sesame#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix fn: <http://www.w3.org/2005/xpath-functions#> .
+
+<http://purl.org/traces/dataset/geo/FR74005> sett:hasSeTT <http://purl.org/traces/kg/FR74005-SeTT-EnvironmentalDynamics> .
+
+<http://purl.org/traces/kg/FR74005-SeTT-EnvironmentalDynamics> sett:hasThematicTrajectory
+    <http://purl.org/traces/kg/FR74005-ThemTraj-Snow-NDSI-Spring> .
+
+<http://purl.org/traces/kg/FR74005-ThemTraj-Snow-NDSI-Spring> sett:hasTheme <http://purl.org/sett/codelist/Snow>;
+  sett:hasEpisode <http://purl.org/traces/kg/FR74005-ThemTraj-Snow-NDSI-Spring-Episode2>;
+  sett:hasEvent <http://purl.org/traces/kg/FR74005-ThemTraj-Snow-NDSI-Spring-Event1> .
+
+<http://purl.org/traces/kg/FR74005-ThemTraj-Snow-NDSI-Spring-Episode2> sett:episodeIsAnnotatedFrom
+    <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment2> .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment2> a sett:LinearSegment;
+  sett:hasIntrinsicAttribute <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-Duration2>,
+    <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-EndX2>, <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-EndY2>,
+    <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-SlpDirection2>,
+    <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-SlpIntercept2>,
+    <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-SlpMag2>, <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-StartX2>,
+    <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-StartY2> .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-Duration2> a
+    sett:SegmentDuration;
+  sett:hasAttributeValue 18 .
+
+<http://purl.org/traces/kg/FR74005-ThemTraj-Snow-NDSI-Spring-Event1> a sett:Event;
+  sett:eventIsAnnotatedFrom <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-TP1> .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-TP1> a sett:BreakPoint;
+  sett:hasIntrinsicAttribute <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-TP-X1>,
+    <http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-TP-Y1> .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-TP-X1> a sett:TransitionPointX;
+  sett:hasAttributeValue <http://purl.org/traces/dataset/time/20050415> .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-TP-Y1> a sett:TransitionPointY;
+  sett:hasAttributeValue "-0.41297904205949676"^^xsd:float .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-EndX2> a sett:SegmentEndX;
+  sett:hasAttributeValue <http://purl.org/traces/dataset/time/20220415> .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-EndY2> a sett:SegmentEndY;
+  sett:hasAttributeValue "-0.42521669911710847"^^xsd:float .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-SlpDirection2>
+  a sett:SegmentSlopeDirection;
+  sett:hasAttributeValue "negative" .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-SlpIntercept2>
+  a sett:SegmentSlopeIntercept;
+  sett:hasAttributeValue "1.0305517471083603"^^xsd:float .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-SlpMag2> a sett:SegmentSlopeMagnitude;
+  sett:hasAttributeValue "-0.0007198621798595039"^^xsd:float .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-StartX2> a sett:SegmentStartX;
+  sett:hasAttributeValue <http://purl.org/traces/dataset/time/20050415> .
+
+<http://purl.org/traces/kg/FR74005-StrucTraj-Snow-NDSI-Spring-Segment-StartY2> a sett:SegmentStartY;
+  sett:hasAttributeValue "-0.41297904205949676"^^xsd:float .
