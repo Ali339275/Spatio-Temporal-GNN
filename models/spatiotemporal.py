@@ -200,10 +200,9 @@ class SpatioTemporalModel(nn.Module):
         #we calculate the mean embedding for each territory and episode
         territory_episode_sequences = self._aggregate_by_territory_episode(records)
 
-        logits_list = []
-        labels_list = []
         territory_ids = []
         transformer_outputs: Dict[str, torch.Tensor] = {}
+        last_embeddings : Dict[str, torch.Tensor] = {}
         time_outputs: Dict[str, Dict[str, torch.Tensor]] = {}
 
         for territory_id, episode_sequence in territory_episode_sequences.items():
@@ -234,32 +233,25 @@ class SpatioTemporalModel(nn.Module):
                 "episode_indices": episode_indices,
             }
 
-            # 5) last contextualized episode embedding for classification
-            last_embedding = O[-1]
-            logits = self.post_mp(last_embedding)
-            logits_list.append(logits)
+            # last_embeddings[territory_id] = O[-1]
+            last_embeddings[territory_id] =O.mean(dim=0) + O[-1]
+   
 
             territory_ids.append(territory_id)
 
-            label = episode_sequence[0]["label"]
-            if label is None:
-                raise ValueError("Each territory sequence must carry a class label in snapshot.y")
-            labels_list.append(label)
 
 
-        logits_tensor = torch.stack(logits_list, dim=0)
-        labels_tensor = torch.tensor(labels_list, device=logits_tensor.device, dtype=torch.long)
+        embeddings_tensor = torch.stack([last_embeddings[tid] for tid in territory_ids], dim=0)
 
         return {
-            "logits": logits_tensor,
-            "labels": labels_tensor,
             "territory_ids": territory_ids,
-            "transformer_outputs": transformer_outputs,
-            "time_outputs": time_outputs,
+            "embeddings": embeddings_tensor,
+            "embeddings_by_territory": last_embeddings,
             "territory_episode_sequences": territory_episode_sequences,
         }
 
     def loss(self, model_output: Dict[str, Any]) -> torch.Tensor:
-        logits = model_output["logits"]
-        labels = model_output["labels"]
-        return F.cross_entropy(logits, labels)
+        raise NotImplementedError(
+            "SpatioTemporalModel is currently used as an encoder. "
+            "Compute the alignment/classification loss outside the model."
+        )

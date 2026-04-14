@@ -117,7 +117,9 @@ def graph_node_id(node) -> str:
 
 
 # DEFAULT_TTL_PATH = "./dataset/EnvironmentalDynamics-Autumn-Evian-tracesKG.ttl"
-DEFAULT_TTL_PATH = "./dataset/EnvironmentalDynamics-Spring-Evian-tracesKG.ttl"
+# DEFAULT_TTL_PATH = "./dataset/EnvironmentalDynamics-Spring-Evian-tracesKG.ttl"
+# DEFAULT_TTL_PATH = "./dataset/EnvironmentalDynamics-All-years-Evian-tracesKG.ttl"
+DEFAULT_TTL_PATH = "./dataset/EnvironmentalDynamics-Spring-Fribourg-tracesKG.ttl"
 
 # These globals are initialized by initialize_context().
 kg: Optional[Graph] = None
@@ -576,6 +578,92 @@ def build_thematic_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose
         "aggregated_inputs_sorted": aggregated_inputs_sorted,
     }
 
+def build_episode_snapshots(snapshot_records: List[dict], territory_id: str,
+    episode_index: int) -> dict:
+    merged_graph = nx.MultiDiGraph()
+    theme_ids = []
+    episode_ids = []
+    episode_start_time = []
+    episode_end_time = []
+
+    for record in snapshot_records:
+        G = record['graph']
+
+        merged_graph = nx.compose(merged_graph, G)
+
+        theme_ids.append(record['theme_id'])
+        episode_ids.append(record['episode_id'])
+        episode_start_time.append(record['episode_start'])
+        episode_end_time.append(record['episode_end'])
+
+
+    # After merging, find the territory node again in the merged graph
+    node_list = list(merged_graph.nodes())
+    if territory_id not in node_list:
+        raise ValueError(f"Territory node {territory_id} not found in merged episode snapshot.")
+    territory_local_index = node_list.index(territory_id)
+
+    # we assume to take the boundary time interval such that all episodes are included 
+
+    valid_starts = [int(t) for t in episode_start_time if t is not None]
+    valid_ends = [int(t) for t in episode_end_time if t is not None]
+
+    merged_record = {
+        "graph": merged_graph,
+        "territory_id": territory_id,
+        "episode_index": episode_index,
+        "territory_local_index": territory_local_index,
+        "theme_ids": theme_ids,
+        "episode_ids": episode_ids,
+        "episode_start": min(valid_starts) if valid_starts else None,
+        "episode_end": max(valid_ends) if valid_ends else None,
+    }
+
+    return merged_record
+
+
+def build_episode_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose: bool = True) -> dict:
+    """
+    Build the merged territory-episode snapshot representation:
+        episode_snapshots[territory_id][episode_index] = merged_record
+
+    Returns a dictionary containing:
+        episode_snapshots
+        episode_snapshots_sorted
+        thematic_containers
+        kg
+        territories
+    """
+    thematic_containers = build_thematic_snapshot_containers(ttl_path=ttl_path, verbose=verbose)
+    aggregated_inputs = thematic_containers["aggregated_inputs"]
+
+    episode_snapshots: Dict[str, Dict[int, dict]] = defaultdict(dict)
+    for territory_id in aggregated_inputs.keys():
+        for episode_index in aggregated_inputs[territory_id].keys():
+            snapshot_records = aggregated_inputs[territory_id][episode_index]["theme_snapshot_refs"]
+
+            merged_record = build_episode_snapshots(
+                snapshot_records=snapshot_records,
+                territory_id=territory_id,
+                episode_index=episode_index,
+            )
+
+            episode_snapshots[territory_id][episode_index] = merged_record
+
+    episode_snapshots_sorted: Dict[str, List[dict]] = {}
+    for territory_id, episode_dict in episode_snapshots.items():
+        episode_snapshots_sorted[territory_id] = [
+            episode_dict[k] for k in sorted(episode_dict.keys())
+        ]
+
+    return {
+        "kg": kg,
+        "territories": territories,
+        "episode_snapshots": episode_snapshots,
+        "episode_snapshots_sorted": episode_snapshots_sorted,
+        "thematic_containers": thematic_containers,
+    }
+
 
 
 def print_thematic_snapshot_summary(snapshots_sorted: Dict[str, Dict[str, List[dict]]], aggregated_inputs_sorted: Dict[str, List[dict]], example_territory_id: str) -> None:
@@ -701,7 +789,9 @@ def main(ttl_path: str = DEFAULT_TTL_PATH) -> None:
     snapshots_sorted = containers["snapshots_sorted"]
     aggregated_inputs_sorted = containers["aggregated_inputs_sorted"]
 
-    example_territory_id = "http://purl.org/traces/dataset/geo/FR74005"
+    # example_territory_id = "http://purl.org/traces/dataset/geo/FR74013"
+    
+    example_territory_id = "http://purl.org/traces/dataset/geo/CH2008"
     print_thematic_snapshot_summary(snapshots_sorted, aggregated_inputs_sorted, example_territory_id)
 
     example_trajectory_id = next(iter(snapshots_sorted[example_territory_id].keys()))

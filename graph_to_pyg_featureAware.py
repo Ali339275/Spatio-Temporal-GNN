@@ -16,6 +16,23 @@ def build_territory_class_mapping(snapshot_records: List[dict], seed: int = 42) 
     territory_ids = sorted({str(record["territory_id"]) for record in snapshot_records})
     return {territory_id: rng.randint(0, 3) for territory_id in territory_ids}
 
+
+# --- Helper for compact episode context key ---
+def _episode_context_key_from_record(record: dict) -> str:
+    """
+    Build a compact episode context key.
+
+    Priority:
+    1. explicit `episode_index` if present
+    2. suffix extracted from `episode_id`, e.g. `...-Episode2` -> `Episode2`
+    3. `UnknownEpisode`
+    """
+    if "episode_index" in record:
+        return str(record["episode_index"])
+    if "episode_id" in record:
+        return str(record["episode_id"]).split("-")[-1]
+    return "UnknownEpisode"
+
 # Helper for context index mappings for learnable embeddings
 def build_context_index_mappings(snapshot_records: List[dict]) -> Dict[str, Dict[str, int]]:
     """
@@ -31,16 +48,7 @@ def build_context_index_mappings(snapshot_records: List[dict]) -> Dict[str, Dict
     territory_ids = sorted({str(record["territory_id"]) for record in snapshot_records})
     theme_ids = sorted({str(record.get("theme_id", "UnknownTheme")) for record in snapshot_records})
 
-    episode_values = set()
-    for record in snapshot_records:
-        if "episode_index" in record:
-            episode_values.add(str(record["episode_index"]))
-        elif "episode_id" in record:
-            episode_values.add(str(record["episode_id"]))
-        else:
-            episode_values.add("UnknownEpisode")
-    episode_values = sorted(episode_values)
-
+    episode_values = sorted({_episode_context_key_from_record(record) for record in snapshot_records})
 
     return {
         "territory": {value: i for i, value in enumerate(territory_ids)},
@@ -529,13 +537,7 @@ def snapshot_record_to_pyg_data(
     if context_index_mappings is not None:
         territory_key = str(snapshot_record["territory_id"])
         theme_key = str(snapshot_record.get("theme_id", "UnknownTheme"))
-
-        if "episode_index" in snapshot_record:
-            episode_key = str(snapshot_record["episode_index"])
-        elif "episode_id" in snapshot_record:
-            episode_key = str(snapshot_record["episode_id"])
-        else:
-            episode_key = "UnknownEpisode"
+        episode_key = _episode_context_key_from_record(snapshot_record)
 
         data.territory_context_index = int(context_index_mappings["territory"][territory_key])
         data.theme_context_index = int(context_index_mappings["theme"][theme_key])
@@ -552,19 +554,42 @@ def snapshot_record_to_pyg_data(
     return data
 
 
-def thematic_snapshot_list_to_pyg(flat_snapshots: List[dict]) -> List[Data]:
+def thematic_snapshot_list_to_pyg(
+    flat_snapshots: List[dict],
+    context_index_mappings: Optional[Dict[str, Dict[str, int]]] = None,
+    global_node_type_to_idx: Optional[Dict[str, int]] = None,
+    global_edge_type_to_idx: Optional[Dict[str, int]] = None,
+    territory_class_mapping: Optional[Dict[str, int]] = None,
+) -> Tuple[List[Data], Dict[str, Dict[str, int]], Dict[str, int], Dict[str, int], Dict[str, int]]:
     """
     Convert the thematic flat snapshot list into a list of PyG Data objects.
 
-    Each Data object also receives integer context indices for territory/theme/episode,
-    so the model can later create learnable context embeddings with nn.Embedding.
-    """
-    context_index_mappings = build_context_index_mappings(flat_snapshots)
-    global_node_type_to_idx = build_global_node_type_to_idx(flat_snapshots)
-    global_edge_type_to_idx = build_global_edge_type_to_idx(flat_snapshots)
-    territory_class_mapping = build_territory_class_mapping(flat_snapshots)
+    If shared mappings are provided, they are reused as-is.
+    If they are omitted, they are built from `flat_snapshots` and returned.
 
-    return [
+    Returns
+    -------
+    pyg_data : List[Data]
+        Converted PyG snapshots.
+    context_index_mappings : dict
+        Shared territory/theme/episode index mappings actually used.
+    global_node_type_to_idx : dict
+        Shared node-type mapping actually used.
+    global_edge_type_to_idx : dict
+        Shared edge-type mapping actually used.
+    territory_class_mapping : dict
+        Territory label mapping actually used.
+    """
+    if context_index_mappings is None:
+        context_index_mappings = build_context_index_mappings(flat_snapshots)
+    if global_node_type_to_idx is None:
+        global_node_type_to_idx = build_global_node_type_to_idx(flat_snapshots)
+    if global_edge_type_to_idx is None:
+        global_edge_type_to_idx = build_global_edge_type_to_idx(flat_snapshots)
+    if territory_class_mapping is None:
+        territory_class_mapping = build_territory_class_mapping(flat_snapshots)
+
+    pyg_data = [
         snapshot_record_to_pyg_data(
             record,
             context_index_mappings=context_index_mappings,
@@ -575,20 +600,51 @@ def thematic_snapshot_list_to_pyg(flat_snapshots: List[dict]) -> List[Data]:
         for record in flat_snapshots
     ]
 
+    return (
+        pyg_data,
+        context_index_mappings,
+        global_node_type_to_idx,
+        global_edge_type_to_idx,
+        territory_class_mapping,
+    )
 
-def episode_snapshot_list_to_pyg(episode_snapshot_records: List[dict]) -> List[Data]:
+
+def episode_snapshot_list_to_pyg(
+    episode_snapshot_records: List[dict],
+    context_index_mappings: Optional[Dict[str, Dict[str, int]]] = None,
+    global_node_type_to_idx: Optional[Dict[str, int]] = None,
+    global_edge_type_to_idx: Optional[Dict[str, int]] = None,
+    territory_class_mapping: Optional[Dict[str, int]] = None,
+) -> Tuple[List[Data], Dict[str, Dict[str, int]], Dict[str, int], Dict[str, int], Dict[str, int]]:
     """
     Convert the merged episode snapshot list into a list of PyG Data objects.
 
-    Each Data object also receives integer context indices for territory/theme/episode,
-    so the model can later create learnable context embeddings with nn.Embedding.
-    """
-    context_index_mappings = build_context_index_mappings(episode_snapshot_records)
-    global_node_type_to_idx = build_global_node_type_to_idx(episode_snapshot_records)
-    global_edge_type_to_idx = build_global_edge_type_to_idx(episode_snapshot_records)
-    territory_class_mapping = build_territory_class_mapping(episode_snapshot_records)
+    If shared mappings are provided, they are reused as-is.
+    If they are omitted, they are built from `episode_snapshot_records` and returned.
 
-    return [
+    Returns
+    -------
+    pyg_data : List[Data]
+        Converted PyG snapshots.
+    context_index_mappings : dict
+        Shared territory/theme/episode index mappings actually used.
+    global_node_type_to_idx : dict
+        Shared node-type mapping actually used.
+    global_edge_type_to_idx : dict
+        Shared edge-type mapping actually used.
+    territory_class_mapping : dict
+        Territory label mapping actually used.
+    """
+    if context_index_mappings is None:
+        context_index_mappings = build_context_index_mappings(episode_snapshot_records)
+    if global_node_type_to_idx is None:
+        global_node_type_to_idx = build_global_node_type_to_idx(episode_snapshot_records)
+    if global_edge_type_to_idx is None:
+        global_edge_type_to_idx = build_global_edge_type_to_idx(episode_snapshot_records)
+    if territory_class_mapping is None:
+        territory_class_mapping = build_territory_class_mapping(episode_snapshot_records)
+
+    pyg_data = [
         snapshot_record_to_pyg_data(
             record,
             context_index_mappings=context_index_mappings,
@@ -598,6 +654,14 @@ def episode_snapshot_list_to_pyg(episode_snapshot_records: List[dict]) -> List[D
         )
         for record in episode_snapshot_records
     ]
+
+    return (
+        pyg_data,
+        context_index_mappings,
+        global_node_type_to_idx,
+        global_edge_type_to_idx,
+        territory_class_mapping,
+    )
 
 
 def flatten_episode_snapshots(episode_snapshots: Dict[str, Dict[int, dict]]) -> List[dict]:
