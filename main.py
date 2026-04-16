@@ -6,14 +6,15 @@ import torch
 import torch.nn.functional as F
 import matplotlib.pyplot as plt
 import numpy as np
-from thematic_snapshots import build_thematic_snapshot_containers
+from thematic_snapshots import build_episode_snapshot_containers
 from graph_to_pyg_featureAware import (
-    thematic_snapshot_list_to_pyg,
+    episode_snapshot_list_to_pyg,
     build_context_index_mappings,
     build_global_node_type_to_idx,
     build_global_edge_type_to_idx,
 )
 from models.spatiotemporal import SpatioTemporalModel
+
 
 
 def group_snapshots_by_territory(snapshots):
@@ -47,6 +48,65 @@ def build_alignment_batch(snapshot_groups, territory_ids, device):
         for snapshot in territory_snaps:
             batch_snapshots.append(snapshot.to(device))
     return batch_snapshots
+
+
+def augment_snapshot(data, edge_drop_prob=0.1, feature_mask_prob=0.1):
+    aug = copy.deepcopy(data)
+
+    if hasattr(aug, "x") and aug.x is not None:
+        mask = torch.rand_like(aug.x) < feature_mask_prob
+        aug.x = aug.x.clone()
+        aug.x[mask] = 0.0 #random mask changing selected attributes to have zero value
+
+    if hasattr(aug, "edge_index") and aug.edge_index is not None:
+        num_edges = aug.edge_index.size(1)
+        if num_edges > 0:
+            keep_mask = torch.rand(num_edges, device=aug.edge_index.device) > edge_drop_prob
+
+            if keep_mask.sum() == 0: #Make sure at least one edge remains
+                keep_mask[torch.randint(0, num_edges, (1,), device=aug.edge_index.device)] = True
+
+            aug.edge_index = aug.edge_index[:, keep_mask] #Only the selected edges are kept.
+
+            if hasattr(aug, "edge_attr") and aug.edge_attr is not None:
+                aug.edge_attr = aug.edge_attr[keep_mask]
+
+    return aug
+
+
+
+def build_augmented_territory_batch(
+    snapshot_groups,
+    territory_ids,
+    device,
+    edge_drop_prob=0.1,
+    feature_mask_prob=0.1,
+):
+    batch_snapshots = []
+    for territory_id in territory_ids:
+        territory_snaps = snapshot_groups[territory_id]
+        for snapshot in territory_snaps:
+            aug_snapshot = augment_snapshot(
+                snapshot,
+                edge_drop_prob=edge_drop_prob,
+                feature_mask_prob=feature_mask_prob,
+            )
+            batch_snapshots.append(aug_snapshot.to(device))
+    return batch_snapshots
+
+
+
+def contrastive_loss(left_embeddings, right_embeddings, temperature=0.1):
+    left_embeddings = F.normalize(left_embeddings, p=2, dim=1)
+    right_embeddings = F.normalize(right_embeddings, p=2, dim=1)
+
+    logits = torch.matmul(left_embeddings, right_embeddings.t()) / temperature
+    targets = torch.arange(logits.size(0), device=logits.device)
+
+    loss_lr = F.cross_entropy(logits, targets)
+    loss_rl = F.cross_entropy(logits.t(), targets)
+    loss = 0.5 * (loss_lr + loss_rl)
+    return loss, logits
 
 
 
@@ -163,6 +223,85 @@ def train_alignment(
     return model, best_model, losses
 
 
+def train_self_supervised(
+    territory_groups,
+    territory_ids,
+    args,
+    device,
+):
+    sample_territory = territory_ids[0]
+    input_dim = territory_groups[sample_territory][0].num_node_features
+
+    model = SpatioTemporalModel(input_dim, args.hidden_dim, args.output_dim, args).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+
+    losses = []
+    best_loss = float("inf")
+    best_model = None
+
+    num_batches = max(1, math.ceil(len(territory_ids) / args.batch_size))
+
+    for epoch in range(args.epochs):
+        model.train()
+        epoch_loss = 0.0
+
+        shuffled = territory_ids.copy()
+        random.shuffle(shuffled)
+
+        for batch_idx in range(num_batches):
+            start = batch_idx * args.batch_size
+            end = min(len(shuffled), start + args.batch_size)
+            batch_territories = shuffled[start:end]
+            if len(batch_territories) == 0:
+                continue
+
+            view1_batch = build_augmented_territory_batch(
+                territory_groups,
+                batch_territories,
+                device,
+                edge_drop_prob=0.1,
+                feature_mask_prob=0.1,
+            )
+            view2_batch = build_augmented_territory_batch(
+                territory_groups,
+                batch_territories,
+                device,
+                edge_drop_prob=0.1,
+                feature_mask_prob=0.1,
+            )
+
+            optimizer.zero_grad()
+
+            output1 = model(view1_batch)
+            output2 = model(view2_batch)
+
+            embeddings1 = torch.stack(
+                [output1["embeddings_by_territory"][tid] for tid in batch_territories],
+                dim=0,
+            )
+            embeddings2 = torch.stack(
+                [output2["embeddings_by_territory"][tid] for tid in batch_territories],
+                dim=0,
+            )
+
+            loss, _ = contrastive_loss(embeddings1, embeddings2, temperature=0.1)
+            loss.backward()
+            optimizer.step()
+
+            epoch_loss += loss.item()
+
+        epoch_loss /= num_batches
+        losses.append(epoch_loss)
+        print(f"Epoch {epoch + 1}/{args.epochs} - Self-Supervised Loss: {epoch_loss:.6f}")
+
+        if epoch_loss < best_loss:
+            best_loss = epoch_loss
+            best_model = copy.deepcopy(model)
+
+    return model, best_model, losses
+
+
+
 
 def evaluate_alignment(spring_groups, autumn_groups, territory_ids, model, device):
     model.eval()
@@ -200,15 +339,64 @@ def evaluate_alignment(spring_groups, autumn_groups, territory_ids, model, devic
     }
 
 
+# New function: evaluate_self_supervised
+def evaluate_self_supervised(territory_groups, territory_ids, model, device):
+    model.eval()
+
+    with torch.no_grad():
+        view1_batch = build_augmented_territory_batch(
+            territory_groups,
+            territory_ids,
+            device,
+            edge_drop_prob=0.1,
+            feature_mask_prob=0.1,
+        )
+        view2_batch = build_augmented_territory_batch(
+            territory_groups,
+            territory_ids,
+            device,
+            edge_drop_prob=0.1,
+            feature_mask_prob=0.1,
+        )
+
+        output1 = model(view1_batch)
+        output2 = model(view2_batch)
+
+        embeddings1 = torch.stack(
+            [output1["embeddings_by_territory"][tid] for tid in territory_ids],
+            dim=0,
+        )
+        embeddings2 = torch.stack(
+            [output2["embeddings_by_territory"][tid] for tid in territory_ids],
+            dim=0,
+        )
+
+        embeddings1 = F.normalize(embeddings1, p=2, dim=1)
+        embeddings2 = F.normalize(embeddings2, p=2, dim=1)
+
+        distances = pairwise_l1_distance(embeddings1, embeddings2)
+        hits1 = hits_at_k_from_distances(distances, k=1)
+        hits5 = hits_at_k_from_distances(distances, k=min(5, distances.size(1)))
+        mrr = mrr_from_distances(distances)
+
+    return {
+        "distances": distances.cpu(),
+        "hits@1": hits1,
+        "hits@5": hits5,
+        "mrr": mrr,
+        "territory_ids": territory_ids,
+    }
+
+
 
 def main():
-    spring_containers = build_thematic_snapshot_containers(
+    spring_containers = build_episode_snapshot_containers(
         ttl_path="./dataset/EnvironmentalDynamics-Spring-Fribourg-tracesKG.ttl",
         verbose=False,
     )
 
     print("Spring snapshots created.")
-    autumn_containers = build_thematic_snapshot_containers(
+    autumn_containers = build_episode_snapshot_containers(
         ttl_path="./dataset/EnvironmentalDynamics-Autumn-Fribourg-tracesKG.ttl",
         verbose=False,
     )
@@ -222,7 +410,7 @@ def main():
     global_node_type_to_idx = build_global_node_type_to_idx(all_records)
     global_edge_type_to_idx = build_global_edge_type_to_idx(all_records)
 
-    spring_pyg_data, _, _, _, _ = thematic_snapshot_list_to_pyg(
+    spring_pyg_data, _, _, _, _ = episode_snapshot_list_to_pyg(
         spring_records,
         context_index_mappings=context_index_mappings,
         global_node_type_to_idx=global_node_type_to_idx,
@@ -230,7 +418,7 @@ def main():
         territory_class_mapping=None,
     )
 
-    autumn_pyg_data, _, _, _, _ = thematic_snapshot_list_to_pyg(
+    autumn_pyg_data, _, _, _, _ = episode_snapshot_list_to_pyg(
         autumn_records,
         context_index_mappings=context_index_mappings,
         global_node_type_to_idx=global_node_type_to_idx,
@@ -252,27 +440,27 @@ def main():
     num_episode_contexts = int(max(int(data.episode_context_index) for data in (spring_pyg_data + autumn_pyg_data)) + 1)
 
     args = SimpleNamespace(
-        model_type="RGCN",
-        num_layers=5,
-        num_relations=num_relations,
-        context_dim=16,
-        dropout=0.2,
-        num_territory_contexts=num_territory_contexts,
-        num_theme_contexts=num_theme_contexts,
-        num_episode_contexts=num_episode_contexts,
-        use_context_embeddings=True,
-        time_hidden_dim=16,
-        time_scale=180.0,
-        transformer_heads=2,
-        transformer_layers=2,
-        transformer_ff_hidden_dim=32,
-        hidden_dim=64,
-        output_dim=16,
-        lr=1e-3,
-        weight_decay=1e-4,
-        epochs=100,
-        batch_size=10,
-    )
+            model_type="RGCN",
+            num_layers=3,
+            num_relations=num_relations,
+            context_dim=16,
+            dropout=0.1,
+            num_territory_contexts=num_territory_contexts,
+            num_theme_contexts=num_theme_contexts,
+            num_episode_contexts=num_episode_contexts,
+            use_context_embeddings=True,
+            time_hidden_dim=32,
+            time_scale=180.0,
+            transformer_heads=2,
+            transformer_layers=2,
+            transformer_ff_hidden_dim=64,
+            hidden_dim=96,
+            output_dim=32,
+            lr=5e-4,
+            weight_decay=1e-4,
+            epochs=100,
+            batch_size=8,
+        )
 
     print("Number of relations:", num_relations)
     print("Number of territory contexts:", num_territory_contexts)
@@ -296,35 +484,75 @@ def main():
     print("Number of train territories:", len(train_territories))
     print("Number of test territories:", len(test_territories))
 
-    model, best_model, losses = train_alignment(
+
+    model, best_model, losses = train_self_supervised(
         spring_groups,
-        autumn_groups,
         train_territories,
         args,
         device,
     )
 
-    print("Training completed.")
-    print("Minimum alignment loss:", min(losses))
+    
 
+    print("Self-supervised training completed.")
+    print("Minimum self-supervised loss:", min(losses))
 
+    best_model.eval()
 
-    test_metrics = evaluate_alignment(
+    with torch.no_grad():
+        spring_ids = sorted(spring_groups.keys())
+        autumn_ids = sorted(autumn_groups.keys())
+
+        spring_batch = build_alignment_batch(spring_groups, spring_ids, device)
+        autumn_batch = build_alignment_batch(autumn_groups, autumn_ids, device)
+
+        spring_output = best_model(spring_batch)
+        autumn_output = best_model(autumn_batch)
+
+        spring_embeddings = torch.stack(
+            [spring_output["embeddings_by_territory"][tid] for tid in spring_ids],
+            dim=0,
+        )
+        autumn_embeddings = torch.stack(
+            [autumn_output["embeddings_by_territory"][tid] for tid in autumn_ids],
+            dim=0,
+        )
+
+        spring_embeddings = F.normalize(spring_embeddings, p=2, dim=1)
+        autumn_embeddings = F.normalize(autumn_embeddings, p=2, dim=1)
+
+        distances = pairwise_l1_distance(spring_embeddings, autumn_embeddings)
+        sorted_indices = torch.argsort(distances, dim=1, descending=False)
+
+        aligned_entities = {
+            spring_ids[i]: autumn_ids[sorted_indices[i, 0].item()]
+            for i in range(len(spring_ids))
+        }
+        top5_aligned_entities = {
+            spring_ids[i]: [autumn_ids[j.item()] for j in sorted_indices[i, :5]]
+            for i in range(len(spring_ids))
+        }
+
+    print("Aligned Entities:")
+    for spring_id, autumn_id in aligned_entities.items():
+        entity1 = spring_id.split("/")[-1]
+        entity2 = autumn_id.split("/")[-1]
+        print(f"{entity1}: {entity2}")
+    return 
+    test_metrics = evaluate_self_supervised(
         spring_groups,
-        autumn_groups,
         test_territories,
         best_model,
         device,
     )
 
-    print(f"Held-out alignment Hits@1: {test_metrics['hits@1']:.6f}")
-    print(f"Held-out alignment Hits@5: {test_metrics['hits@5']:.6f}")
-    print(f"Held-out alignment MRR: {test_metrics['mrr']:.6f}")
-
+    print(f"Held-out self-supervised Hits@1: {test_metrics['hits@1']:.6f}")
+    print(f"Held-out self-supervised Hits@5: {test_metrics['hits@5']:.6f}")
+    print(f"Held-out self-supervised MRR: {test_metrics['mrr']:.6f}")
 
     plt.figure(figsize=(8, 5))
-    plt.plot(losses, label="alignment loss")
-    plt.title("Spatiotemporal Alignment Training Loss")
+    plt.plot(losses, label="self-supervised loss")
+    plt.title("Self-Supervised Territory Trajectory Training Loss")
     plt.xlabel("Epoch")
     plt.ylabel("Loss")
     plt.legend()

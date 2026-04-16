@@ -303,23 +303,6 @@ def collect_snapshot_nodes(
             selected_nodes.add(event)
             trajectory_events.add(event)
 
-    # Include direct outgoing neighbors from the target episode through allowed predicates.
-    # for _, p, o in triples_by_subject.get(episode, []):
-    #     if p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(o):
-    #         selected_nodes.add(o)
-
-    # Include direct incoming support nodes pointing to the target episode,
-    # the thematic trajectory, the SeTT node, or the territory.
-    # but this does not check if the nodes belongs to the same episode we have or not
-    # incoming_targets = {territory, sett_node, thematic_trajectory, episode}
-    # for target in incoming_targets:
-    #     for s, p, o in triples_by_object.get(target, []):
-    #         if p in SNAPSHOT_FORWARD_PREDICATES and node_is_uri(s):
-    #             # Exclude sibling episodes.
-    #             if URI_EPISODE in set(kg.objects(s, RDF.type)) and s != episode:
-    #                 continue
-    #             selected_nodes.add(s)
-
 
     # 1. Direct outgoing neighbors from the target episode
 
@@ -634,6 +617,7 @@ def build_episode_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose:
         kg
         territories
     """
+    flat_snapshots: List[dict] = []
     thematic_containers = build_thematic_snapshot_containers(ttl_path=ttl_path, verbose=verbose)
     aggregated_inputs = thematic_containers["aggregated_inputs"]
 
@@ -649,6 +633,7 @@ def build_episode_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose:
             )
 
             episode_snapshots[territory_id][episode_index] = merged_record
+            flat_snapshots.append(merged_record)
 
     episode_snapshots_sorted: Dict[str, List[dict]] = {}
     for territory_id, episode_dict in episode_snapshots.items():
@@ -660,6 +645,7 @@ def build_episode_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose:
         "kg": kg,
         "territories": territories,
         "episode_snapshots": episode_snapshots,
+        "flat_snapshots": flat_snapshots,
         "episode_snapshots_sorted": episode_snapshots_sorted,
         "thematic_containers": thematic_containers,
     }
