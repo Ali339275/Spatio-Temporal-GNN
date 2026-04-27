@@ -3,6 +3,8 @@ import copy
 import math
 import random
 import torch
+from sklearn.manifold import TSNE
+from sklearn.cluster import KMeans
 import torch.nn.functional as F
 import matplotlib.pyplot as plt
 import numpy as np
@@ -15,6 +17,107 @@ from graph_to_pyg_featureAware import (
 )
 from models.spatiotemporal import SpatioTemporalModel
 
+
+
+def plot_territory_embedding_clusters(
+    territory_embeddings,
+    aggregate_per_territory=True,
+    title="Territory Embedding Clusters",
+    n_clusters=2,
+):
+    """
+    Plot retrieved territory embeddings with t-SNE and color them by KMeans clusters.
+
+    Parameters
+    ----------
+    territory_embeddings : dict
+        Dictionary of the form:
+            territory_embeddings[territory_id] = [embedding_1, embedding_2, ...]
+
+    aggregate_per_territory : bool
+        If True, average all thematic embeddings of the same territory into one vector
+        before plotting. If False, plot every thematic embedding separately.
+
+    title : str
+        Plot title.
+
+    n_clusters : int
+        Number of KMeans clusters used to color the points.
+
+    Returns
+    -------
+    dict
+        Dictionary mapping each plotted territory_id to its assigned KMeans cluster label.
+        If `aggregate_per_territory=False`, repeated territory_ids may appear multiple times in the
+        scatter plot, but the returned dictionary stores the cluster of the last plotted point for
+        each territory.
+    """
+    vectors = []
+    territory_ids_for_points = []
+
+    territory_ids = sorted(territory_embeddings.keys())
+
+    for territory_id in territory_ids:
+        emb_list = territory_embeddings[territory_id]
+        if not emb_list:
+            continue
+
+        if aggregate_per_territory:
+            stacked = torch.stack(emb_list, dim=0)
+            vectors.append(stacked.mean(dim=0).cpu())
+            territory_ids_for_points.append(territory_id)
+        else:
+            for emb in emb_list:
+                vectors.append(emb.cpu())
+                territory_ids_for_points.append(territory_id)
+
+    if len(vectors) < 2:
+        print("Not enough embeddings to plot.")
+        return
+
+    embedding_tensor = torch.stack(vectors, dim=0)
+    embedding_array = embedding_tensor.numpy()
+
+    # If many territories share exactly the same embedding, their points will overlap.
+    unique_rows = len({tuple(row) for row in embedding_array})
+
+    rounded_unique_rows = len({tuple(np.round(row, 4)) for row in embedding_array})
+    print(f"Embeddings to plot: {len(embedding_array)}")
+    print(f"Unique embedding vectors: {rounded_unique_rows}")
+    if unique_rows < len(embedding_array):
+        print("Some territories have identical embeddings, so multiple points may overlap in the plot.")
+
+    effective_clusters = min(n_clusters, len(embedding_array))
+    kmeans = KMeans(n_clusters=effective_clusters, random_state=42, n_init=10)
+    cluster_labels = kmeans.fit_predict(embedding_array) #groups the embedding vectors and returns one cluster label per point.
+    territory_to_cluster = {
+        territory_ids_for_points[i]: int(cluster_labels[i])
+        for i in range(len(territory_ids_for_points))
+    }
+
+
+    # dimensionality reduction
+    # perplexity: controls how t-SNE balances local vs broader neighborhood structure
+    # 
+    perplexity = min(30, max(2, len(embedding_array) - 1))
+    tsne = TSNE(n_components=2, random_state=42, perplexity=perplexity)
+    z = tsne.fit_transform(embedding_array)
+
+    plt.figure(figsize=(8, 8))
+    scatter = plt.scatter(
+        z[:, 0], # x
+        z[:, 1], # y
+        c=cluster_labels,
+        cmap="tab10",
+        s=25,
+        alpha=0.85,
+        edgecolors="black",
+        linewidths=0.3,
+    )
+    plt.title(f"{title} ({effective_clusters} clusters)")
+    plt.colorbar(scatter, label="Cluster ID")
+    plt.show()
+    return territory_to_cluster
 
 
 def group_snapshots_by_territory(snapshots):
@@ -50,23 +153,36 @@ def build_alignment_batch(snapshot_groups, territory_ids, device):
     return batch_snapshots
 
 
-def augment_snapshot(data, edge_drop_prob=0.1, feature_mask_prob=0.1):
+def augment_snapshot(
+    data,
+    edge_drop_prob=0.1,
+    feature_mask_prob=0.1,
+    static_feature_mask_prob=0.3,
+    num_static_features=11,
+):
     aug = copy.deepcopy(data)
 
     if hasattr(aug, "x") and aug.x is not None:
-        mask = torch.rand_like(aug.x) < feature_mask_prob
         aug.x = aug.x.clone()
-        aug.x[mask] = 0.0 #random mask changing selected attributes to have zero value
+
+        mask = torch.rand_like(aug.x) < feature_mask_prob
+        aug.x[mask] = 0.0  # random mask changing selected attributes to have zero value
+
+        if num_static_features > 0 and aug.x.size(1) >= num_static_features:
+            static_start = aug.x.size(1) - num_static_features
+            static_slice = aug.x[:, static_start:]
+            static_mask = torch.rand_like(static_slice) < static_feature_mask_prob
+            aug.x[:, static_start:] = static_slice.masked_fill(static_mask, 0.0)
 
     if hasattr(aug, "edge_index") and aug.edge_index is not None:
         num_edges = aug.edge_index.size(1)
         if num_edges > 0:
             keep_mask = torch.rand(num_edges, device=aug.edge_index.device) > edge_drop_prob
 
-            if keep_mask.sum() == 0: #Make sure at least one edge remains
+            if keep_mask.sum() == 0:  # Make sure at least one edge remains
                 keep_mask[torch.randint(0, num_edges, (1,), device=aug.edge_index.device)] = True
 
-            aug.edge_index = aug.edge_index[:, keep_mask] #Only the selected edges are kept.
+            aug.edge_index = aug.edge_index[:, keep_mask]  # Only the selected edges are kept.
 
             if hasattr(aug, "edge_attr") and aug.edge_attr is not None:
                 aug.edge_attr = aug.edge_attr[keep_mask]
@@ -81,6 +197,8 @@ def build_augmented_territory_batch(
     device,
     edge_drop_prob=0.1,
     feature_mask_prob=0.1,
+    static_feature_mask_prob=0.3,
+    num_static_features=11,
 ):
     batch_snapshots = []
     for territory_id in territory_ids:
@@ -90,6 +208,8 @@ def build_augmented_territory_batch(
                 snapshot,
                 edge_drop_prob=edge_drop_prob,
                 feature_mask_prob=feature_mask_prob,
+                static_feature_mask_prob=static_feature_mask_prob,
+                num_static_features=num_static_features,
             )
             batch_snapshots.append(aug_snapshot.to(device))
     return batch_snapshots
@@ -261,6 +381,8 @@ def train_self_supervised(
                 device,
                 edge_drop_prob=0.1,
                 feature_mask_prob=0.1,
+                static_feature_mask_prob=0.5,
+                num_static_features=11,
             )
             view2_batch = build_augmented_territory_batch(
                 territory_groups,
@@ -268,6 +390,8 @@ def train_self_supervised(
                 device,
                 edge_drop_prob=0.1,
                 feature_mask_prob=0.1,
+                static_feature_mask_prob=0.5,
+                num_static_features=11,
             )
 
             optimizer.zero_grad()
@@ -350,6 +474,8 @@ def evaluate_self_supervised(territory_groups, territory_ids, model, device):
             device,
             edge_drop_prob=0.1,
             feature_mask_prob=0.1,
+            static_feature_mask_prob=0.5,
+            num_static_features=11,
         )
         view2_batch = build_augmented_territory_batch(
             territory_groups,
@@ -357,6 +483,8 @@ def evaluate_self_supervised(territory_groups, territory_ids, model, device):
             device,
             edge_drop_prob=0.1,
             feature_mask_prob=0.1,
+            static_feature_mask_prob=0.5,
+            num_static_features=11,
         )
 
         output1 = model(view1_batch)
@@ -395,16 +523,9 @@ def main():
         verbose=False,
     )
 
-    print("Spring snapshots created.")
-    autumn_containers = build_episode_snapshot_containers(
-        ttl_path="./dataset/EnvironmentalDynamics-Autumn-Fribourg-tracesKG.ttl",
-        verbose=False,
-    )
-    print("Autumn snapshots created.")
-
     spring_records = spring_containers["flat_snapshots"]
-    autumn_records = autumn_containers["flat_snapshots"]
-    all_records = spring_records + autumn_records
+
+    all_records = spring_records 
 
     context_index_mappings = build_context_index_mappings(all_records)
     global_node_type_to_idx = build_global_node_type_to_idx(all_records)
@@ -417,27 +538,30 @@ def main():
         global_edge_type_to_idx=global_edge_type_to_idx,
         territory_class_mapping=None,
     )
-
-    autumn_pyg_data, _, _, _, _ = episode_snapshot_list_to_pyg(
-        autumn_records,
-        context_index_mappings=context_index_mappings,
-        global_node_type_to_idx=global_node_type_to_idx,
-        global_edge_type_to_idx=global_edge_type_to_idx,
-        territory_class_mapping=None,
+    print(spring_records[0])
+    print("------------------------------------------------------------------------")
+    print(spring_pyg_data[0])
+    print("------------------------------------------------------------------------")
+    torch.set_printoptions(
+        threshold=10_000_000,  # very large
+        linewidth=200,
+        precision=4,
+        sci_mode=False
     )
+    
+    print(spring_pyg_data[0].x[spring_pyg_data[0].territory_local_index])
+
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print("Using device:", device)
 
     spring_feature_dims = sorted({int(data.x.shape[1]) for data in spring_pyg_data})
-    autumn_feature_dims = sorted({int(data.x.shape[1]) for data in autumn_pyg_data})
     print("Spring feature dimensions present across snapshots:", spring_feature_dims)
-    print("Autumn feature dimensions present across snapshots:", autumn_feature_dims)
 
-    num_relations = int(max(int(data.edge_attr.max().item()) for data in (spring_pyg_data + autumn_pyg_data)) + 1)
-    num_territory_contexts = int(max(int(data.territory_context_index) for data in (spring_pyg_data + autumn_pyg_data)) + 1)
-    num_theme_contexts = int(max(int(data.theme_context_index) for data in (spring_pyg_data + autumn_pyg_data)) + 1)
-    num_episode_contexts = int(max(int(data.episode_context_index) for data in (spring_pyg_data + autumn_pyg_data)) + 1)
+    num_relations = int(max(int(data.edge_attr.max().item()) for data in (spring_pyg_data)) + 1)
+    num_territory_contexts = int(max(int(data.territory_context_index) for data in (spring_pyg_data)) + 1)
+    num_theme_contexts = int(max(int(data.theme_context_index) for data in (spring_pyg_data)) + 1)
+    num_episode_contexts = int(max(int(data.episode_context_index) for data in (spring_pyg_data)) + 1)
 
     args = SimpleNamespace(
             model_type="RGCN",
@@ -467,12 +591,10 @@ def main():
     print("Number of theme contexts:", num_theme_contexts)
     print("Number of episode contexts:", num_episode_contexts)
     print("Number of Spring snapshots:", len(spring_pyg_data))
-    print("Number of Autumn snapshots:", len(autumn_pyg_data))
 
     spring_groups = group_snapshots_by_territory(spring_pyg_data)
-    autumn_groups = group_snapshots_by_territory(autumn_pyg_data)
 
-    common_territories = sorted(set(spring_groups.keys()) & set(autumn_groups.keys()))
+    common_territories = sorted(set(spring_groups.keys()))
     print("Number of common Spring/Autumn territories:", len(common_territories))
 
     train_territories, test_territories = split_common_territories(
@@ -487,7 +609,7 @@ def main():
 
     model, best_model, losses = train_self_supervised(
         spring_groups,
-        train_territories,
+        common_territories,
         args,
         device,
     )
@@ -497,55 +619,40 @@ def main():
     print("Self-supervised training completed.")
     print("Minimum self-supervised loss:", min(losses))
 
-    best_model.eval()
+    # best_model.eval()
 
-    with torch.no_grad():
-        spring_ids = sorted(spring_groups.keys())
-        autumn_ids = sorted(autumn_groups.keys())
+    # with torch.no_grad():
+    #     spring_ids = sorted(spring_groups.keys())
 
-        spring_batch = build_alignment_batch(spring_groups, spring_ids, device)
-        autumn_batch = build_alignment_batch(autumn_groups, autumn_ids, device)
+    #     spring_batch = build_alignment_batch(spring_groups, spring_ids, device)
 
-        spring_output = best_model(spring_batch)
-        autumn_output = best_model(autumn_batch)
 
-        spring_embeddings = torch.stack(
-            [spring_output["embeddings_by_territory"][tid] for tid in spring_ids],
-            dim=0,
-        )
-        autumn_embeddings = torch.stack(
-            [autumn_output["embeddings_by_territory"][tid] for tid in autumn_ids],
-            dim=0,
-        )
+    #     spring_output = best_model(spring_batch)
 
-        spring_embeddings = F.normalize(spring_embeddings, p=2, dim=1)
-        autumn_embeddings = F.normalize(autumn_embeddings, p=2, dim=1)
 
-        distances = pairwise_l1_distance(spring_embeddings, autumn_embeddings)
-        sorted_indices = torch.argsort(distances, dim=1, descending=False)
+    #     spring_embeddings = {
+    #         tid: [spring_output["embeddings_by_territory"][tid].cpu()]
+    #         for tid in spring_ids
+    #     }
 
-        aligned_entities = {
-            spring_ids[i]: autumn_ids[sorted_indices[i, 0].item()]
-            for i in range(len(spring_ids))
-        }
-        top5_aligned_entities = {
-            spring_ids[i]: [autumn_ids[j.item()] for j in sorted_indices[i, :5]]
-            for i in range(len(spring_ids))
-        }
+    # territory_classes = plot_territory_embedding_clusters(
+    #     spring_embeddings,
+    #     aggregate_per_territory=False,
+    #     title="Territory Embedding Clusters",
+    #     n_clusters=5
+    # )
 
-    print("Aligned Entities:")
-    for spring_id, autumn_id in aligned_entities.items():
-        entity1 = spring_id.split("/")[-1]
-        entity2 = autumn_id.split("/")[-1]
-        print(f"{entity1}: {entity2}")
-    return 
+    # print(territory_classes)
+    #return
+
+  
     test_metrics = evaluate_self_supervised(
         spring_groups,
         test_territories,
         best_model,
         device,
     )
-
+    
     print(f"Held-out self-supervised Hits@1: {test_metrics['hits@1']:.6f}")
     print(f"Held-out self-supervised Hits@5: {test_metrics['hits@5']:.6f}")
     print(f"Held-out self-supervised MRR: {test_metrics['mrr']:.6f}")

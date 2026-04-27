@@ -4,8 +4,9 @@ from typing import Dict, List, Tuple, Optional, Set, Any
 from datetime import datetime
 
 import networkx as nx
-from rdflib import Graph, URIRef, Literal
+from rdflib import Graph, URIRef, Literal, Namespace
 from rdflib.namespace import RDF
+from pathlib import Path
 import matplotlib.pyplot as plt
 
 # pip install rdflib networkx scipy
@@ -14,7 +15,11 @@ import matplotlib.pyplot as plt
 # 1- Classes and relations URIs from Ontology schema  
 # we use URIRef to create an RDF URI object
 
+
 SETT = "http://purl.org/sett/vocab#"
+TSN = Namespace("http://purl.org/net/tsn#")
+TRACES_GEO = Namespace("http://purl.org/traces/dataset/geo/")
+DEFAULT_TERRITORY_METADATA_TTL_PATH = "./dataset/LIS_SETT_GeoTraces.ttl"
 
 URI_TERRITORIAL_UNIT = URIRef(f"{SETT}TerritorialUnit")
 URI_SETT = URIRef(f"{SETT}SeTT")
@@ -127,6 +132,75 @@ territories: List[URIRef] = []
 triples_by_subject: Dict[URIRef, List[Tuple[URIRef, URIRef, Any]]] = defaultdict(list)
 triples_by_object: Dict[URIRef, List[Tuple[Any, URIRef, URIRef]]] = defaultdict(list)
 territory_global_order: Dict[URIRef, int] = {}
+territory_static_metadata: Dict[str, Dict[str, float]] = {}
+
+
+
+def _safe_float(value: Any) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _local_geo_identifier(uri: URIRef) -> str:
+    text = str(uri)
+    return short_name(text)
+
+
+def load_territory_static_metadata(
+    ttl_path: str = DEFAULT_TERRITORY_METADATA_TTL_PATH,
+    verbose: bool = True,
+) -> Dict[str, Dict[str, float]]:
+    """
+    Parse territory-level static numeric descriptors from a companion TTL file.
+
+    The returned dict is keyed by the compact territory identifier, for example:
+        metadata["CH2008"] = {"areaInM2": 1276203.79, ...}
+
+    Only numeric values are kept. URI/object references such as country, studyArea,
+    and owl:sameAs are intentionally ignored at this stage.
+    """
+    metadata_path = Path(ttl_path)
+    if not metadata_path.exists():
+        if verbose:
+            print(f"Territory metadata TTL not found at: {ttl_path}")
+        return {}
+
+    metadata_graph = Graph()
+    metadata_graph.parse(str(metadata_path), format="turtle")
+
+    numeric_predicates = {
+        URIRef(f"{SETT}areaInHAnLake"): "areaInHAnLake",
+        URIRef(f"{SETT}areaInM2"): "areaInM2",
+        URIRef(f"{SETT}maxElevationMeters"): "maxElevationMeters",
+        URIRef(f"{SETT}maxSlopeDegrees"): "maxSlopeDegrees",
+        URIRef(f"{SETT}meanElevationMeters"): "meanElevationMeters",
+        URIRef(f"{SETT}meanSlopeDegrees"): "meanSlopeDegrees",
+        URIRef(f"{SETT}minElevationMeters"): "minElevationMeters",
+        URIRef(f"{SETT}minSlopeDegrees"): "minSlopeDegrees",
+        URIRef(f"{SETT}stdElevationMeters"): "stdElevationMeters",
+        URIRef(f"{SETT}stdSlopeDegrees"): "stdSlopeDegrees",
+        URIRef(f"{SETT}totalAreaInM2"): "totalAreaInM2",
+    }
+
+    metadata: Dict[str, Dict[str, float]] = defaultdict(dict)
+    territory_type_uri = URIRef(f"{SETT}TerritorialUnit")
+
+    for territory in metadata_graph.subjects(RDF.type, territory_type_uri):
+        territory_key = _local_geo_identifier(territory)
+
+        for predicate_uri, feature_name in numeric_predicates.items():
+            for value in metadata_graph.objects(territory, predicate_uri):
+                numeric_value = _safe_float(literal_to_python(value))
+                if numeric_value is not None:
+                    metadata[territory_key][feature_name] = numeric_value
+                    break
+
+    if verbose:
+        print(f"Loaded static metadata for {len(metadata)} territories from {ttl_path}")
+
+    return dict(metadata)
 
 
 def initialize_context(ttl_path: str = DEFAULT_TTL_PATH, verbose: bool = True) -> None:
@@ -466,7 +540,11 @@ def get_territory_local_index(G: nx.MultiDiGraph, territory: URIRef) -> int:
 
 
 
-def build_thematic_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose: bool = True) -> dict:
+def build_thematic_snapshot_containers(
+    ttl_path: str = DEFAULT_TTL_PATH,
+    territory_metadata_ttl_path: str = DEFAULT_TERRITORY_METADATA_TTL_PATH,
+    verbose: bool = True,
+) -> dict:
     """
     Build the fine-grained thematic snapshot representation:
         snapshots[territory_id][trajectory_id][episode_index] = snapshot_record
@@ -479,8 +557,14 @@ def build_thematic_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose
 
     Returns a dictionary containing all these containers, plus the loaded KG and territories.
     """
+    global territory_static_metadata
+
     initialize_context(ttl_path=ttl_path, verbose=verbose)
     ensure_context_initialized()
+    territory_static_metadata = load_territory_static_metadata(
+        ttl_path=territory_metadata_ttl_path,
+        verbose=verbose,
+    )
 
     snapshots: Dict[str, Dict[str, Dict[int, dict]]] = defaultdict(lambda: defaultdict(dict))
     flat_snapshots: List[dict] = []
@@ -490,6 +574,8 @@ def build_thematic_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose
 
     for territory in territories: #global value
         territory_id = str(territory)
+        territory_compact_id = short_name(territory)
+        territory_static_features = territory_static_metadata.get(territory_compact_id, {})
 
         sett_nodes = get_sett_nodes_for_territory(territory)
 
@@ -526,6 +612,8 @@ def build_thematic_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose
                         "graph": G_u_theta_t,
                         "territory_local_index": territory_local_index,
                         "territory_id": territory_id,
+                        "territory_compact_id": territory_compact_id,
+                        "territory_static_features": territory_static_features,
                         "trajectory_id": trajectory_id,
                         "episode_id": str(episode),
                         "theme_id": theme_id,
@@ -594,6 +682,8 @@ def build_episode_snapshots(snapshot_records: List[dict], territory_id: str,
     merged_record = {
         "graph": merged_graph,
         "territory_id": territory_id,
+        "territory_compact_id": snapshot_records[0].get("territory_compact_id") if snapshot_records else None,
+        "territory_static_features": snapshot_records[0].get("territory_static_features", {}) if snapshot_records else {},
         "episode_index": episode_index,
         "territory_local_index": territory_local_index,
         "theme_ids": theme_ids,
@@ -605,7 +695,11 @@ def build_episode_snapshots(snapshot_records: List[dict], territory_id: str,
     return merged_record
 
 
-def build_episode_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose: bool = True) -> dict:
+def build_episode_snapshot_containers(
+    ttl_path: str = DEFAULT_TTL_PATH,
+    territory_metadata_ttl_path: str = DEFAULT_TERRITORY_METADATA_TTL_PATH,
+    verbose: bool = True,
+) -> dict:
     """
     Build the merged territory-episode snapshot representation:
         episode_snapshots[territory_id][episode_index] = merged_record
@@ -618,7 +712,11 @@ def build_episode_snapshot_containers(ttl_path: str = DEFAULT_TTL_PATH, verbose:
         territories
     """
     flat_snapshots: List[dict] = []
-    thematic_containers = build_thematic_snapshot_containers(ttl_path=ttl_path, verbose=verbose)
+    thematic_containers = build_thematic_snapshot_containers(
+        ttl_path=ttl_path,
+        territory_metadata_ttl_path=territory_metadata_ttl_path,
+        verbose=verbose,
+    )
     aggregated_inputs = thematic_containers["aggregated_inputs"]
 
     episode_snapshots: Dict[str, Dict[int, dict]] = defaultdict(dict)
@@ -662,6 +760,28 @@ def print_thematic_snapshot_summary(snapshots_sorted: Dict[str, Dict[str, List[d
 
     print(f"\nExample territory row: {example_territory_id}")
 
+    #print segment features 
+    for trajectory_id, records in snapshots_sorted[example_territory_id].items():
+        print(f"\nTrajectory: {trajectory_id}")
+
+        for rec in records:
+            episode_uri = URIRef(rec["episode_id"])
+
+            print(f"\n  Episode: {rec['episode_id']}")
+
+            for segment in kg.objects(episode_uri, P_EPISODE_IS_ANNOTATED_FROM):
+                print(f"    Segment: {segment}")
+
+                for attr in kg.objects(segment, P_HAS_INTRINSIC_ATTRIBUTE):
+                    print(f"      Attribute node: {attr}")
+
+                    attr_types = [short_name(t) for t in kg.objects(attr, RDF.type)]
+                    print(f"        Types: {attr_types}")
+
+                    values = [literal_to_python(v) for v in kg.objects(attr, P_HAS_ATTRIBUTE_VALUE)]
+                    print(f"        Values: {values}")
+            
+
     for trajectory_id, records in snapshots_sorted[example_territory_id].items():
         print(f"  Thematic trajectory: {trajectory_id}")
         for i, rec in enumerate(records, start=1):
@@ -669,6 +789,8 @@ def print_thematic_snapshot_summary(snapshots_sorted: Dict[str, Dict[str, List[d
             print(f"      theme_id              = {rec['theme_id']}")
             print(f"      episode_id            = {rec['episode_id']}")
             print(f"      territory_local_index = {rec['territory_local_index']}")
+            print(f"      territory_compact_id  = {rec.get('territory_compact_id')}")
+            print(f"      territory_static_feat = {rec.get('territory_static_features', {})}")
             print(f"      episode_start         = {rec['episode_start']}")
             print(f"      episode_end           = {rec['episode_end']}")
             print(f"      time_features         = {rec['time_features']}")
@@ -770,8 +892,15 @@ def plot_snapshot(
 
 
 
-def main(ttl_path: str = DEFAULT_TTL_PATH) -> None:
-    containers = build_thematic_snapshot_containers(ttl_path=ttl_path, verbose=True)
+def main(
+    ttl_path: str = DEFAULT_TTL_PATH,
+    territory_metadata_ttl_path: str = DEFAULT_TERRITORY_METADATA_TTL_PATH,
+) -> None:
+    containers = build_thematic_snapshot_containers(
+        ttl_path=ttl_path,
+        territory_metadata_ttl_path=territory_metadata_ttl_path,
+        verbose=True,
+    )
     snapshots_sorted = containers["snapshots_sorted"]
     aggregated_inputs_sorted = containers["aggregated_inputs_sorted"]
 
@@ -783,25 +912,6 @@ def main(ttl_path: str = DEFAULT_TTL_PATH) -> None:
     example_trajectory_id = next(iter(snapshots_sorted[example_territory_id].keys()))
     example_snapshot = snapshots_sorted[example_territory_id][example_trajectory_id][0]
     plot_snapshot(example_snapshot)
-
-
-
-# 13- How this will be used later
-
-#
-# - The GNN stage will receive only:
-#       snapshot_record["graph"]
-#
-# - After the GNN outputs embeddings for all nodes in that graph,
-#   we will retrieve the territory embedding using:
-#       snapshot_record["territory_local_index"]
-#
-# - Then we will concatenate:
-#       territory_embedding || time_features || space_features
-#
-# - Finally, we will regroup these first across themes for the same
-#   (territory, episode_index), aggregate them into one territory embedding
-#   per episode step, and then pass the sequence to TTE / THAM.
 
 
 

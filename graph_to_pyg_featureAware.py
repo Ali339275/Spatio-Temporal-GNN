@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Set
 import hashlib
 import random
 import re
@@ -388,15 +388,128 @@ def _extract_event_branch_features_for_node(graph: nx.MultiDiGraph, node: str) -
 
 
 
+def _is_territory_node(graph: nx.MultiDiGraph, node: str) -> bool:
+    """
+    Return True if the node corresponds to the territory / territorial unit.
+    """
+    attrs = graph.nodes[node]
+    node_types = {str(t) for t in attrs.get("node_types", [])}
+    if "TerritorialUnit" in node_types or "sett:TerritorialUnit" in node_types:
+        return True
+
+    node_uri = str(attrs.get("node_uri", ""))
+    node_label = str(attrs.get("node_label", ""))
+    if "TerritorialUnit" in node_uri or "TerritorialUnit" in node_label:
+        return True
+
+    return False
+
+
+def _infer_territory_feature_names(snapshot_records: List[dict]) -> List[str]:
+    """
+    Infer a stable ordered list of territory static numeric feature names from snapshot records.
+    """
+    feature_names: Set[str] = set()
+    for record in snapshot_records:
+        territory_features = record.get("territory_static_features", {})
+        if not isinstance(territory_features, dict):
+            continue
+        for key, value in territory_features.items():
+            if _safe_float(value) is not None:
+                feature_names.add(str(key))
+    return sorted(feature_names)
+
+
+# --- Territory static feature normalization helpers ---
+def _compute_territory_feature_normalization_stats(
+    snapshot_records: List[dict],
+    territory_feature_names: List[str],
+) -> Dict[str, Dict[str, float]]:
+    """
+    Compute dataset-level z-score statistics for territory static features.
+
+    To avoid duplicating the same territory many times across snapshots, statistics are
+    computed using one feature vector per territory_id when available.
+    """
+    feature_values: Dict[str, List[float]] = {feature_name: [] for feature_name in territory_feature_names}
+    seen_territories: Set[str] = set()
+
+    for record in snapshot_records:
+        territory_id = str(record.get("territory_id", ""))
+        if territory_id in seen_territories:
+            continue
+        seen_territories.add(territory_id)
+
+        territory_features = record.get("territory_static_features", {})
+        if not isinstance(territory_features, dict):
+            continue
+
+        for feature_name in territory_feature_names:
+            numeric_value = _safe_float(territory_features.get(feature_name))
+            if numeric_value is not None:
+                feature_values[feature_name].append(float(numeric_value))
+
+    stats: Dict[str, Dict[str, float]] = {}
+    for feature_name in territory_feature_names:
+        values = feature_values[feature_name]
+        if not values:
+            stats[feature_name] = {"mean": 0.0, "std": 1.0}
+            continue
+
+        mean_value = float(sum(values) / len(values))
+        variance = float(sum((value - mean_value) ** 2 for value in values) / len(values))
+        std_value = variance ** 0.5
+        if std_value == 0.0:
+            std_value = 1.0
+
+        stats[feature_name] = {
+            "mean": mean_value,
+            "std": std_value,
+        }
+
+    return stats
+
+
+def _normalize_territory_feature_vector(
+    territory_static_features: Dict[str, float],
+    territory_feature_names: List[str],
+    territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+) -> List[float]:
+    """
+    Build a normalized territory static feature vector using z-score normalization.
+    Missing values default to 0.0 before normalization.
+    """
+    normalized_vector: List[float] = []
+
+    for feature_name in territory_feature_names:
+        raw_value = float(_safe_float(territory_static_features.get(feature_name)) or 0.0)
+
+        if territory_feature_stats is None:
+            normalized_vector.append(raw_value)
+            continue
+
+        feature_stats = territory_feature_stats.get(feature_name, {"mean": 0.0, "std": 1.0})
+        mean_value = float(feature_stats.get("mean", 0.0))
+        std_value = float(feature_stats.get("std", 1.0))
+        normalized_value = (raw_value - mean_value) / (std_value + 1e-8)
+        normalized_vector.append(normalized_value)
+
+    return normalized_vector
+
+
 def build_node_features(
     graph: nx.MultiDiGraph,
     node_order: List[str],
     node_type_to_idx: Dict[str, int],
+    territory_feature_names: Optional[List[str]] = None,
+    territory_static_features: Optional[Dict[str, float]] = None,
+    territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> torch.Tensor:
     """
     Build a node feature matrix from:
     1) multi-hot node type encoding
     2) value-aware features extracted from `hasAttributeValue`
+    3) optional territory-level static numeric features injected only into the territory node
 
     This allows attribute nodes such as SegmentEndY / SegmentDuration / SegmentStartX
     to carry not only their RDF type, but also the attached numeric / temporal / string value.
@@ -404,8 +517,9 @@ def build_node_features(
     num_nodes = len(node_order)
     num_types = len(node_type_to_idx)
     num_value_features = 28
+    num_territory_features = len(territory_feature_names or [])
 
-    x = torch.zeros((num_nodes, num_types + num_value_features), dtype=torch.float)
+    x = torch.zeros((num_nodes, num_types + num_value_features + num_territory_features), dtype=torch.float)
 
     for i, node in enumerate(node_order):
         attrs = graph.nodes[node]
@@ -423,7 +537,15 @@ def build_node_features(
         value_features = _extract_value_features_for_node(graph, node)
         event_branch_features = _extract_event_branch_features_for_node(graph, node)
         combined_value_features = value_features + event_branch_features
-        x[i, num_types:] = torch.tensor(combined_value_features, dtype=torch.float)
+        x[i, num_types:num_types + num_value_features] = torch.tensor(combined_value_features, dtype=torch.float)
+
+        if territory_feature_names and territory_static_features and _is_territory_node(graph, node):
+            territory_feature_vector = _normalize_territory_feature_vector(
+                territory_static_features=territory_static_features,
+                territory_feature_names=territory_feature_names,
+                territory_feature_stats=territory_feature_stats,
+            )
+            x[i, num_types + num_value_features:] = torch.tensor(territory_feature_vector, dtype=torch.float)
 
     return x
 
@@ -465,6 +587,8 @@ def snapshot_record_to_pyg_data(
     global_node_type_to_idx: Optional[Dict[str, int]] = None,
     global_edge_type_to_idx: Optional[Dict[str, int]] = None,
     territory_class_mapping: Optional[Dict[str, int]] = None,
+    territory_feature_names: Optional[List[str]] = None,
+    territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> Data:
     """
     Convert one snapshot record into a PyTorch Geometric Data object.
@@ -485,7 +609,14 @@ def snapshot_record_to_pyg_data(
     node_type_to_idx = global_node_type_to_idx if global_node_type_to_idx is not None else _node_type_to_index(graph)
     edge_type_to_idx = global_edge_type_to_idx if global_edge_type_to_idx is not None else _edge_type_to_index(graph)
 
-    x = build_node_features(graph, node_order, node_type_to_idx)
+    x = build_node_features(
+        graph,
+        node_order,
+        node_type_to_idx,
+        territory_feature_names=territory_feature_names,
+        territory_static_features=snapshot_record.get("territory_static_features"),
+        territory_feature_stats=territory_feature_stats,
+    )
     edge_index, edge_attr = build_edge_index_and_attr(graph, node_to_local_idx, edge_type_to_idx)
 
     data = Data(
@@ -496,10 +627,13 @@ def snapshot_record_to_pyg_data(
 
     data.num_type_features = len(node_type_to_idx)
     data.num_value_features = 28
+    data.num_territory_static_features = len(territory_feature_names or [])
 
     # Metadata needed later to retrieve the territory embedding
     data.territory_local_index = int(snapshot_record["territory_local_index"])
     data.territory_id = snapshot_record["territory_id"]
+    if "territory_compact_id" in snapshot_record:
+        data.territory_compact_id = snapshot_record["territory_compact_id"]
 
     if territory_class_mapping is not None:
         territory_key = str(snapshot_record["territory_id"])
@@ -560,6 +694,8 @@ def thematic_snapshot_list_to_pyg(
     global_node_type_to_idx: Optional[Dict[str, int]] = None,
     global_edge_type_to_idx: Optional[Dict[str, int]] = None,
     territory_class_mapping: Optional[Dict[str, int]] = None,
+    territory_feature_names: Optional[List[str]] = None,
+    territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> Tuple[List[Data], Dict[str, Dict[str, int]], Dict[str, int], Dict[str, int], Dict[str, int]]:
     """
     Convert the thematic flat snapshot list into a list of PyG Data objects.
@@ -588,6 +724,13 @@ def thematic_snapshot_list_to_pyg(
         global_edge_type_to_idx = build_global_edge_type_to_idx(flat_snapshots)
     if territory_class_mapping is None:
         territory_class_mapping = build_territory_class_mapping(flat_snapshots)
+    if territory_feature_names is None:
+        territory_feature_names = _infer_territory_feature_names(flat_snapshots)
+    if territory_feature_stats is None:
+        territory_feature_stats = _compute_territory_feature_normalization_stats(
+            flat_snapshots,
+            territory_feature_names,
+        )
 
     pyg_data = [
         snapshot_record_to_pyg_data(
@@ -596,6 +739,8 @@ def thematic_snapshot_list_to_pyg(
             global_node_type_to_idx=global_node_type_to_idx,
             global_edge_type_to_idx=global_edge_type_to_idx,
             territory_class_mapping=territory_class_mapping,
+            territory_feature_names=territory_feature_names,
+            territory_feature_stats=territory_feature_stats,
         )
         for record in flat_snapshots
     ]
@@ -615,6 +760,8 @@ def episode_snapshot_list_to_pyg(
     global_node_type_to_idx: Optional[Dict[str, int]] = None,
     global_edge_type_to_idx: Optional[Dict[str, int]] = None,
     territory_class_mapping: Optional[Dict[str, int]] = None,
+    territory_feature_names: Optional[List[str]] = None,
+    territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> Tuple[List[Data], Dict[str, Dict[str, int]], Dict[str, int], Dict[str, int], Dict[str, int]]:
     """
     Convert the merged episode snapshot list into a list of PyG Data objects.
@@ -643,6 +790,13 @@ def episode_snapshot_list_to_pyg(
         global_edge_type_to_idx = build_global_edge_type_to_idx(episode_snapshot_records)
     if territory_class_mapping is None:
         territory_class_mapping = build_territory_class_mapping(episode_snapshot_records)
+    if territory_feature_names is None:
+        territory_feature_names = _infer_territory_feature_names(episode_snapshot_records)
+    if territory_feature_stats is None:
+        territory_feature_stats = _compute_territory_feature_normalization_stats(
+            episode_snapshot_records,
+            territory_feature_names,
+        )
 
     pyg_data = [
         snapshot_record_to_pyg_data(
@@ -651,6 +805,8 @@ def episode_snapshot_list_to_pyg(
             global_node_type_to_idx=global_node_type_to_idx,
             global_edge_type_to_idx=global_edge_type_to_idx,
             territory_class_mapping=territory_class_mapping,
+            territory_feature_names=territory_feature_names,
+            territory_feature_stats=territory_feature_stats,
         )
         for record in episode_snapshot_records
     ]
