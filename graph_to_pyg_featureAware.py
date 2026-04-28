@@ -420,6 +420,61 @@ def _infer_territory_feature_names(snapshot_records: List[dict]) -> List[str]:
     return sorted(feature_names)
 
 
+# --- CLC grouped feature helpers ---
+def _group_clc_features_into_five_main_classes(
+    clc_features: Optional[Dict[str, float]],
+) -> Dict[str, float]:
+    """
+    Aggregate detailed CLC indicators into five coarse classes.
+
+    Groups:
+    - clc_class_1: artificial surfaces      -> clc_11, clc_12, clc_13, clc_14
+    - clc_class_2: agricultural areas       -> clc_21, clc_22, clc_23, clc_24
+    - clc_class_3: forest/semi-natural      -> clc_31, clc_32, clc_33
+    - clc_class_4: wetlands                 -> clc_41
+    - clc_class_5: water bodies             -> clc_51
+    """
+    clc_features = clc_features or {}
+
+    grouped = {
+        "clc_class_1": 0.0,
+        "clc_class_2": 0.0,
+        "clc_class_3": 0.0,
+        "clc_class_4": 0.0,
+        "clc_class_5": 0.0,
+    }
+
+    group_mapping = {
+        "clc_class_1": ["clc_11", "clc_12", "clc_13", "clc_14"],
+        "clc_class_2": ["clc_21", "clc_22", "clc_23", "clc_24"],
+        "clc_class_3": ["clc_31", "clc_32", "clc_33"],
+        "clc_class_4": ["clc_41"],
+        "clc_class_5": ["clc_51"],
+    }
+
+    for grouped_name, detailed_names in group_mapping.items():
+        grouped[grouped_name] = float(
+            sum(float(_safe_float(clc_features.get(feature_name)) or 0.0) for feature_name in detailed_names)
+        )
+
+    return grouped
+
+
+def _infer_clc_group_feature_names(snapshot_records: List[dict]) -> List[str]:
+    """
+    Infer the stable ordered list of grouped CLC feature names.
+    """
+    feature_names: Set[str] = set()
+    for record in snapshot_records:
+        grouped_clc = _group_clc_features_into_five_main_classes(
+            record.get("territory_clc_2018_percentage_features", {})
+        )
+        for key, value in grouped_clc.items():
+            if _safe_float(value) is not None:
+                feature_names.add(str(key))
+    return sorted(feature_names)
+
+
 # --- Territory static feature normalization helpers ---
 def _compute_territory_feature_normalization_stats(
     snapshot_records: List[dict],
@@ -497,6 +552,81 @@ def _normalize_territory_feature_vector(
     return normalized_vector
 
 
+# --- CLC grouped feature normalization helpers ---
+def _compute_clc_group_feature_normalization_stats(
+    snapshot_records: List[dict],
+    clc_group_feature_names: List[str],
+) -> Dict[str, Dict[str, float]]:
+    """
+    Compute dataset-level z-score statistics for the five grouped CLC percentage features.
+    One feature vector per territory is used to avoid duplicate counting across snapshots.
+    """
+    feature_values: Dict[str, List[float]] = {feature_name: [] for feature_name in clc_group_feature_names}
+    seen_territories: Set[str] = set()
+
+    for record in snapshot_records:
+        territory_id = str(record.get("territory_id", ""))
+        if territory_id in seen_territories:
+            continue
+        seen_territories.add(territory_id)
+
+        grouped_clc = _group_clc_features_into_five_main_classes(
+            record.get("territory_clc_2018_percentage_features", {})
+        )
+
+        for feature_name in clc_group_feature_names:
+            numeric_value = _safe_float(grouped_clc.get(feature_name))
+            if numeric_value is not None:
+                feature_values[feature_name].append(float(numeric_value))
+
+    stats: Dict[str, Dict[str, float]] = {}
+    for feature_name in clc_group_feature_names:
+        values = feature_values[feature_name]
+        if not values:
+            stats[feature_name] = {"mean": 0.0, "std": 1.0}
+            continue
+
+        mean_value = float(sum(values) / len(values))
+        variance = float(sum((value - mean_value) ** 2 for value in values) / len(values))
+        std_value = variance ** 0.5
+        if std_value == 0.0:
+            std_value = 1.0
+
+        stats[feature_name] = {
+            "mean": mean_value,
+            "std": std_value,
+        }
+
+    return stats
+
+
+def _normalize_clc_group_feature_vector(
+    clc_group_features: Dict[str, float],
+    clc_group_feature_names: List[str],
+    clc_group_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+) -> List[float]:
+    """
+    Build a normalized grouped CLC feature vector using z-score normalization.
+    Missing values default to 0.0 before normalization.
+    """
+    normalized_vector: List[float] = []
+
+    for feature_name in clc_group_feature_names:
+        raw_value = float(_safe_float(clc_group_features.get(feature_name)) or 0.0)
+
+        if clc_group_feature_stats is None:
+            normalized_vector.append(raw_value)
+            continue
+
+        feature_stats = clc_group_feature_stats.get(feature_name, {"mean": 0.0, "std": 1.0})
+        mean_value = float(feature_stats.get("mean", 0.0))
+        std_value = float(feature_stats.get("std", 1.0))
+        normalized_value = (raw_value - mean_value) / (std_value + 1e-8)
+        normalized_vector.append(normalized_value)
+
+    return normalized_vector
+
+
 def build_node_features(
     graph: nx.MultiDiGraph,
     node_order: List[str],
@@ -504,6 +634,9 @@ def build_node_features(
     territory_feature_names: Optional[List[str]] = None,
     territory_static_features: Optional[Dict[str, float]] = None,
     territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+    clc_group_feature_names: Optional[List[str]] = None,
+    territory_clc_2018_percentage_features: Optional[Dict[str, float]] = None,
+    clc_group_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> torch.Tensor:
     """
     Build a node feature matrix from:
@@ -518,8 +651,12 @@ def build_node_features(
     num_types = len(node_type_to_idx)
     num_value_features = 28
     num_territory_features = len(territory_feature_names or [])
+    num_clc_group_features = len(clc_group_feature_names or [])
 
-    x = torch.zeros((num_nodes, num_types + num_value_features + num_territory_features), dtype=torch.float)
+    x = torch.zeros(
+        (num_nodes, num_types + num_value_features + num_territory_features + num_clc_group_features),
+        dtype=torch.float,
+    )
 
     for i, node in enumerate(node_order):
         attrs = graph.nodes[node]
@@ -539,13 +676,29 @@ def build_node_features(
         combined_value_features = value_features + event_branch_features
         x[i, num_types:num_types + num_value_features] = torch.tensor(combined_value_features, dtype=torch.float)
 
-        if territory_feature_names and territory_static_features and _is_territory_node(graph, node):
-            territory_feature_vector = _normalize_territory_feature_vector(
-                territory_static_features=territory_static_features,
-                territory_feature_names=territory_feature_names,
-                territory_feature_stats=territory_feature_stats,
-            )
-            x[i, num_types + num_value_features:] = torch.tensor(territory_feature_vector, dtype=torch.float)
+        if _is_territory_node(graph, node):
+            territory_feature_vector = []
+            if territory_feature_names and territory_static_features:
+                territory_feature_vector = _normalize_territory_feature_vector(
+                    territory_static_features=territory_static_features,
+                    territory_feature_names=territory_feature_names,
+                    territory_feature_stats=territory_feature_stats,
+                )
+                territory_start = num_types + num_value_features
+                territory_end = territory_start + num_territory_features
+                x[i, territory_start:territory_end] = torch.tensor(territory_feature_vector, dtype=torch.float)
+
+            if clc_group_feature_names and territory_clc_2018_percentage_features is not None:
+                grouped_clc_features = _group_clc_features_into_five_main_classes(
+                    territory_clc_2018_percentage_features
+                )
+                clc_group_vector = _normalize_clc_group_feature_vector(
+                    clc_group_features=grouped_clc_features,
+                    clc_group_feature_names=clc_group_feature_names,
+                    clc_group_feature_stats=clc_group_feature_stats,
+                )
+                clc_start = num_types + num_value_features + num_territory_features
+                x[i, clc_start:] = torch.tensor(clc_group_vector, dtype=torch.float)
 
     return x
 
@@ -589,6 +742,8 @@ def snapshot_record_to_pyg_data(
     territory_class_mapping: Optional[Dict[str, int]] = None,
     territory_feature_names: Optional[List[str]] = None,
     territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+    clc_group_feature_names: Optional[List[str]] = None,
+    clc_group_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> Data:
     """
     Convert one snapshot record into a PyTorch Geometric Data object.
@@ -616,6 +771,9 @@ def snapshot_record_to_pyg_data(
         territory_feature_names=territory_feature_names,
         territory_static_features=snapshot_record.get("territory_static_features"),
         territory_feature_stats=territory_feature_stats,
+        clc_group_feature_names=clc_group_feature_names,
+        territory_clc_2018_percentage_features=snapshot_record.get("territory_clc_2018_percentage_features"),
+        clc_group_feature_stats=clc_group_feature_stats,
     )
     edge_index, edge_attr = build_edge_index_and_attr(graph, node_to_local_idx, edge_type_to_idx)
 
@@ -628,6 +786,7 @@ def snapshot_record_to_pyg_data(
     data.num_type_features = len(node_type_to_idx)
     data.num_value_features = 28
     data.num_territory_static_features = len(territory_feature_names or [])
+    data.num_clc_group_features = len(clc_group_feature_names or [])
 
     # Metadata needed later to retrieve the territory embedding
     data.territory_local_index = int(snapshot_record["territory_local_index"])
@@ -696,6 +855,8 @@ def thematic_snapshot_list_to_pyg(
     territory_class_mapping: Optional[Dict[str, int]] = None,
     territory_feature_names: Optional[List[str]] = None,
     territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+    clc_group_feature_names: Optional[List[str]] = None,
+    clc_group_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> Tuple[List[Data], Dict[str, Dict[str, int]], Dict[str, int], Dict[str, int], Dict[str, int]]:
     """
     Convert the thematic flat snapshot list into a list of PyG Data objects.
@@ -731,6 +892,13 @@ def thematic_snapshot_list_to_pyg(
             flat_snapshots,
             territory_feature_names,
         )
+    if clc_group_feature_names is None:
+        clc_group_feature_names = _infer_clc_group_feature_names(flat_snapshots)
+    if clc_group_feature_stats is None:
+        clc_group_feature_stats = _compute_clc_group_feature_normalization_stats(
+            flat_snapshots,
+            clc_group_feature_names,
+        )
 
     pyg_data = [
         snapshot_record_to_pyg_data(
@@ -741,6 +909,8 @@ def thematic_snapshot_list_to_pyg(
             territory_class_mapping=territory_class_mapping,
             territory_feature_names=territory_feature_names,
             territory_feature_stats=territory_feature_stats,
+            clc_group_feature_names=clc_group_feature_names,
+            clc_group_feature_stats=clc_group_feature_stats,
         )
         for record in flat_snapshots
     ]
@@ -762,6 +932,8 @@ def episode_snapshot_list_to_pyg(
     territory_class_mapping: Optional[Dict[str, int]] = None,
     territory_feature_names: Optional[List[str]] = None,
     territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+    clc_group_feature_names: Optional[List[str]] = None,
+    clc_group_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> Tuple[List[Data], Dict[str, Dict[str, int]], Dict[str, int], Dict[str, int], Dict[str, int]]:
     """
     Convert the merged episode snapshot list into a list of PyG Data objects.
@@ -797,6 +969,13 @@ def episode_snapshot_list_to_pyg(
             episode_snapshot_records,
             territory_feature_names,
         )
+    if clc_group_feature_names is None:
+        clc_group_feature_names = _infer_clc_group_feature_names(episode_snapshot_records)
+    if clc_group_feature_stats is None:
+        clc_group_feature_stats = _compute_clc_group_feature_normalization_stats(
+            episode_snapshot_records,
+            clc_group_feature_names,
+        )
 
     pyg_data = [
         snapshot_record_to_pyg_data(
@@ -807,6 +986,8 @@ def episode_snapshot_list_to_pyg(
             territory_class_mapping=territory_class_mapping,
             territory_feature_names=territory_feature_names,
             territory_feature_stats=territory_feature_stats,
+            clc_group_feature_names=clc_group_feature_names,
+            clc_group_feature_stats=clc_group_feature_stats,
         )
         for record in episode_snapshot_records
     ]

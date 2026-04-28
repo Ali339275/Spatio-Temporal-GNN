@@ -158,7 +158,7 @@ def augment_snapshot(
     edge_drop_prob=0.1,
     feature_mask_prob=0.1,
     static_feature_mask_prob=0.3,
-    num_static_features=11,
+    num_static_features=16,
 ):
     aug = copy.deepcopy(data)
 
@@ -198,7 +198,7 @@ def build_augmented_territory_batch(
     edge_drop_prob=0.1,
     feature_mask_prob=0.1,
     static_feature_mask_prob=0.3,
-    num_static_features=11,
+    num_static_features=16,
 ):
     batch_snapshots = []
     for territory_id in territory_ids:
@@ -381,8 +381,8 @@ def train_self_supervised(
                 device,
                 edge_drop_prob=0.1,
                 feature_mask_prob=0.1,
-                static_feature_mask_prob=0.5,
-                num_static_features=11,
+                static_feature_mask_prob=0.3,
+                num_static_features=16,
             )
             view2_batch = build_augmented_territory_batch(
                 territory_groups,
@@ -390,8 +390,8 @@ def train_self_supervised(
                 device,
                 edge_drop_prob=0.1,
                 feature_mask_prob=0.1,
-                static_feature_mask_prob=0.5,
-                num_static_features=11,
+                static_feature_mask_prob=0.3,
+                num_static_features=16,
             )
 
             optimizer.zero_grad()
@@ -474,8 +474,8 @@ def evaluate_self_supervised(territory_groups, territory_ids, model, device):
             device,
             edge_drop_prob=0.1,
             feature_mask_prob=0.1,
-            static_feature_mask_prob=0.5,
-            num_static_features=11,
+            static_feature_mask_prob=0.3,
+            num_static_features=16,
         )
         view2_batch = build_augmented_territory_batch(
             territory_groups,
@@ -483,8 +483,8 @@ def evaluate_self_supervised(territory_groups, territory_ids, model, device):
             device,
             edge_drop_prob=0.1,
             feature_mask_prob=0.1,
-            static_feature_mask_prob=0.5,
-            num_static_features=11,
+            static_feature_mask_prob=0.3,
+            num_static_features=16,
         )
 
         output1 = model(view1_batch)

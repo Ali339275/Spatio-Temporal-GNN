@@ -20,6 +20,13 @@ SETT = "http://purl.org/sett/vocab#"
 TSN = Namespace("http://purl.org/net/tsn#")
 TRACES_GEO = Namespace("http://purl.org/traces/dataset/geo/")
 DEFAULT_TERRITORY_METADATA_TTL_PATH = "./dataset/LIS_SETT_GeoTraces.ttl"
+DEFAULT_CLC_METADATA_TTL_PATH = "./dataset/CLC_cube_Yearly.ttl"
+DEFAULT_CLC_TARGET_TIME = "20181231"
+CLC_PERCENT_INDICATORS = [
+    "clc_11", "clc_12", "clc_13", "clc_14",
+    "clc_21", "clc_22", "clc_23", "clc_24",
+    "clc_31", "clc_32", "clc_33", "clc_41", "clc_51",
+]
 
 URI_TERRITORIAL_UNIT = URIRef(f"{SETT}TerritorialUnit")
 URI_SETT = URIRef(f"{SETT}SeTT")
@@ -133,6 +140,7 @@ triples_by_subject: Dict[URIRef, List[Tuple[URIRef, URIRef, Any]]] = defaultdict
 triples_by_object: Dict[URIRef, List[Tuple[Any, URIRef, URIRef]]] = defaultdict(list)
 territory_global_order: Dict[URIRef, int] = {}
 territory_static_metadata: Dict[str, Dict[str, float]] = {}
+territory_clc_2018_percentage_metadata: Dict[str, Dict[str, float]] = {}
 
 
 
@@ -201,6 +209,99 @@ def load_territory_static_metadata(
         print(f"Loaded static metadata for {len(metadata)} territories from {ttl_path}")
 
     return dict(metadata)
+
+
+# --- CLC percentage metadata loader ---
+def load_clc_percentage_metadata(
+    ttl_path: str = DEFAULT_CLC_METADATA_TTL_PATH,
+    target_time: str = DEFAULT_CLC_TARGET_TIME,
+    indicator_names: Optional[List[str]] = None,
+    verbose: bool = True,
+) -> Dict[str, Dict[str, float]]:
+    """
+    Parse CLC percentage observations for one target timestamp and return a dict
+    keyed by compact territory identifier.
+
+    Example:
+        metadata["CH2008"] = {
+            "clc_11": 0.0,
+            "clc_12": 3.5,
+            ...
+        }
+
+    Only observations with:
+    - unitMeasure = unit:PERCENT
+    - dimensionTime = traces-time:<target_time>
+    are kept.
+    Missing indicators are filled with 0.0 for consistency.
+    """
+    clc_path = Path(ttl_path)
+    indicator_names = indicator_names or list(CLC_PERCENT_INDICATORS)
+
+    if not clc_path.exists():
+        if verbose:
+            print(f"CLC metadata TTL not found at: {ttl_path}")
+        return {}
+
+    graph = Graph()
+    graph.parse(str(clc_path), format="turtle")
+
+    qb_observation = URIRef("http://purl.org/linked-data/cube#Observation")
+    qb_data_set = URIRef("http://purl.org/linked-data/cube#dataSet")
+    dataset_uri = URIRef("http://purl.org/traces/dataset/qb/CLC-dataset")
+    dimension_area = URIRef("http://purl.org/traces/dataset/qb/dimensionArea")
+    dimension_indicator = URIRef("http://purl.org/traces/dataset/qb/dimensionIndicator")
+    dimension_time = URIRef("http://purl.org/traces/dataset/qb/dimensionTime")
+    measure_land_cover = URIRef("http://purl.org/traces/dataset/qb/measureLandCover")
+    unit_measure = URIRef("http://purl.org/linked-data/sdmx/2009/attribute#unitMeasure")
+    percent_unit = URIRef("http://qudt.org/vocab/unit/PERCENT")
+    target_time_uri = URIRef(f"http://purl.org/traces/dataset/time/{target_time}")
+
+    indicator_uris = {
+        URIRef(f"http://purl.org/sett/codelist/{indicator_name}"): indicator_name
+        for indicator_name in indicator_names
+    }
+
+    metadata: Dict[str, Dict[str, float]] = {}
+
+    for obs in graph.subjects(RDF.type, qb_observation):
+        if (obs, qb_data_set, dataset_uri) not in graph:
+            continue
+        if (obs, unit_measure, percent_unit) not in graph:
+            continue
+        if (obs, dimension_time, target_time_uri) not in graph:
+            continue
+
+        territory_uri = graph.value(obs, dimension_area)
+        indicator_uri = graph.value(obs, dimension_indicator)
+        measure_value = graph.value(obs, measure_land_cover)
+
+        if territory_uri is None or indicator_uri is None or measure_value is None:
+            continue
+        if indicator_uri not in indicator_uris:
+            continue
+
+        territory_key = _local_geo_identifier(territory_uri)
+        indicator_name = indicator_uris[indicator_uri]
+        numeric_value = _safe_float(literal_to_python(measure_value))
+        if numeric_value is None:
+            continue
+
+        if territory_key not in metadata:
+            metadata[territory_key] = {indicator_name: 0.0 for indicator_name in indicator_names}
+        metadata[territory_key][indicator_name] = float(numeric_value)
+
+    for territory_key in metadata:
+        for indicator_name in indicator_names:
+            metadata[territory_key].setdefault(indicator_name, 0.0)
+
+    if verbose:
+        print(
+            f"Loaded CLC percentage metadata for {len(metadata)} territories "
+            f"at time {target_time} from {ttl_path}"
+        )
+
+    return metadata
 
 
 def initialize_context(ttl_path: str = DEFAULT_TTL_PATH, verbose: bool = True) -> None:
@@ -543,6 +644,7 @@ def get_territory_local_index(G: nx.MultiDiGraph, territory: URIRef) -> int:
 def build_thematic_snapshot_containers(
     ttl_path: str = DEFAULT_TTL_PATH,
     territory_metadata_ttl_path: str = DEFAULT_TERRITORY_METADATA_TTL_PATH,
+    clc_metadata_ttl_path: str = DEFAULT_CLC_METADATA_TTL_PATH,
     verbose: bool = True,
 ) -> dict:
     """
@@ -557,12 +659,18 @@ def build_thematic_snapshot_containers(
 
     Returns a dictionary containing all these containers, plus the loaded KG and territories.
     """
-    global territory_static_metadata
+    global territory_static_metadata, territory_clc_2018_percentage_metadata
 
     initialize_context(ttl_path=ttl_path, verbose=verbose)
     ensure_context_initialized()
     territory_static_metadata = load_territory_static_metadata(
         ttl_path=territory_metadata_ttl_path,
+        verbose=verbose,
+    )
+    territory_clc_2018_percentage_metadata = load_clc_percentage_metadata(
+        ttl_path=clc_metadata_ttl_path,
+        target_time=DEFAULT_CLC_TARGET_TIME,
+        indicator_names=CLC_PERCENT_INDICATORS,
         verbose=verbose,
     )
 
@@ -576,6 +684,10 @@ def build_thematic_snapshot_containers(
         territory_id = str(territory)
         territory_compact_id = short_name(territory)
         territory_static_features = territory_static_metadata.get(territory_compact_id, {})
+        territory_clc_2018_percentage_features = territory_clc_2018_percentage_metadata.get(
+            territory_compact_id,
+            {indicator_name: 0.0 for indicator_name in CLC_PERCENT_INDICATORS},
+        )
 
         sett_nodes = get_sett_nodes_for_territory(territory)
 
@@ -614,6 +726,7 @@ def build_thematic_snapshot_containers(
                         "territory_id": territory_id,
                         "territory_compact_id": territory_compact_id,
                         "territory_static_features": territory_static_features,
+                        "territory_clc_2018_percentage_features": territory_clc_2018_percentage_features,
                         "trajectory_id": trajectory_id,
                         "episode_id": str(episode),
                         "theme_id": theme_id,
@@ -684,6 +797,7 @@ def build_episode_snapshots(snapshot_records: List[dict], territory_id: str,
         "territory_id": territory_id,
         "territory_compact_id": snapshot_records[0].get("territory_compact_id") if snapshot_records else None,
         "territory_static_features": snapshot_records[0].get("territory_static_features", {}) if snapshot_records else {},
+        "territory_clc_2018_percentage_features": snapshot_records[0].get("territory_clc_2018_percentage_features", {}) if snapshot_records else {},
         "episode_index": episode_index,
         "territory_local_index": territory_local_index,
         "theme_ids": theme_ids,
@@ -698,6 +812,7 @@ def build_episode_snapshots(snapshot_records: List[dict], territory_id: str,
 def build_episode_snapshot_containers(
     ttl_path: str = DEFAULT_TTL_PATH,
     territory_metadata_ttl_path: str = DEFAULT_TERRITORY_METADATA_TTL_PATH,
+    clc_metadata_ttl_path: str = DEFAULT_CLC_METADATA_TTL_PATH,
     verbose: bool = True,
 ) -> dict:
     """
@@ -715,6 +830,7 @@ def build_episode_snapshot_containers(
     thematic_containers = build_thematic_snapshot_containers(
         ttl_path=ttl_path,
         territory_metadata_ttl_path=territory_metadata_ttl_path,
+        clc_metadata_ttl_path=clc_metadata_ttl_path,
         verbose=verbose,
     )
     aggregated_inputs = thematic_containers["aggregated_inputs"]
@@ -791,6 +907,7 @@ def print_thematic_snapshot_summary(snapshots_sorted: Dict[str, Dict[str, List[d
             print(f"      territory_local_index = {rec['territory_local_index']}")
             print(f"      territory_compact_id  = {rec.get('territory_compact_id')}")
             print(f"      territory_static_feat = {rec.get('territory_static_features', {})}")
+            print(f"      territory_clc_2018_pct = {rec.get('territory_clc_2018_percentage_features', {})}")
             print(f"      episode_start         = {rec['episode_start']}")
             print(f"      episode_end           = {rec['episode_end']}")
             print(f"      time_features         = {rec['time_features']}")
@@ -895,10 +1012,12 @@ def plot_snapshot(
 def main(
     ttl_path: str = DEFAULT_TTL_PATH,
     territory_metadata_ttl_path: str = DEFAULT_TERRITORY_METADATA_TTL_PATH,
+    clc_metadata_ttl_path: str = DEFAULT_CLC_METADATA_TTL_PATH,
 ) -> None:
     containers = build_thematic_snapshot_containers(
         ttl_path=ttl_path,
         territory_metadata_ttl_path=territory_metadata_ttl_path,
+        clc_metadata_ttl_path=clc_metadata_ttl_path,
         verbose=True,
     )
     snapshots_sorted = containers["snapshots_sorted"]
