@@ -115,6 +115,7 @@ def graph_node_id(node) -> str:
     Stable node id used inside the NetworkX graph.
     - URI nodes keep their URI string.
     - Literal nodes are prefixed so they do not collide with URI strings.
+    - so the literal can appear as a node in NetworkX graph without colliding
     """
     if isinstance(node, URIRef):
         return str(node)

@@ -5,6 +5,7 @@ import random
 import torch
 from sklearn.manifold import TSNE
 from sklearn.cluster import KMeans
+from sklearn.decomposition import PCA
 import torch.nn.functional as F
 import matplotlib.pyplot as plt
 import numpy as np
@@ -127,6 +128,152 @@ def group_snapshots_by_territory(snapshots):
     return grouped
 
 
+# === CLC grouping and two-level clustering helpers ===
+def _group_clc_into_five_main_classes(clc_features):
+    """
+    Aggregate detailed CLC percentage indicators into five coarse classes.
+    """
+    clc_features = clc_features or {}
+    return np.array([
+        float(clc_features.get("clc_11", 0.0)) + float(clc_features.get("clc_12", 0.0)) + float(clc_features.get("clc_13", 0.0)) + float(clc_features.get("clc_14", 0.0)),
+        float(clc_features.get("clc_21", 0.0)) + float(clc_features.get("clc_22", 0.0)) + float(clc_features.get("clc_23", 0.0)) + float(clc_features.get("clc_24", 0.0)),
+        float(clc_features.get("clc_31", 0.0)) + float(clc_features.get("clc_32", 0.0)) + float(clc_features.get("clc_33", 0.0)),
+        float(clc_features.get("clc_41", 0.0)),
+        float(clc_features.get("clc_51", 0.0)),
+    ], dtype=float)
+
+
+def _build_territory_clc_group_vectors(snapshot_records):
+    """
+    Build one grouped 5-class CLC vector per territory from snapshot records.
+    """
+    territory_to_clc_vector = {}
+    for record in snapshot_records:
+        territory_id = record.get("territory_id")
+        if territory_id in territory_to_clc_vector:
+            continue
+        raw_clc = record.get("territory_clc_2018_percentage_features", {})
+        territory_to_clc_vector[territory_id] = _group_clc_into_five_main_classes(raw_clc)
+    return territory_to_clc_vector
+
+
+def plot_two_level_clc_embedding_clustering(
+    snapshot_records,
+    territory_embeddings,
+    title="Two-Level Territory Clustering",
+    max_subclusters_per_group=3,
+    use_tsne=False,
+):
+    """
+    Two-level clustering:
+    1) Level 1 groups territories by the dominant CLC class among the five grouped classes.
+    2) Inside each level-1 group, KMeans clusters the learned territory embeddings.
+
+    The plot shows:
+    - color = dominant CLC class (level 1)
+    - marker = embedding subcluster inside that dominant CLC class (level 2)
+
+    Returns
+    -------
+    dict
+        Mapping of territory_id -> {
+            "level1_clc_cluster": int,
+            "level2_embedding_cluster": int,
+            "dominant_clc_value": float,
+        }
+    """
+    territory_to_clc_vector = _build_territory_clc_group_vectors(snapshot_records)
+
+    territory_to_embedding = {}
+    for territory_id, emb_list in territory_embeddings.items():
+        if not emb_list:
+            continue
+        if len(emb_list) == 1:
+            territory_to_embedding[territory_id] = emb_list[0].cpu().numpy()
+        else:
+            stacked = torch.stack(emb_list, dim=0)
+            territory_to_embedding[territory_id] = stacked.mean(dim=0).cpu().numpy()
+
+    common_territories = sorted(set(territory_to_clc_vector.keys()) & set(territory_to_embedding.keys()))
+    if len(common_territories) < 2:
+        print("Not enough common territories to perform two-level clustering.")
+        return {}
+
+    embedding_matrix = np.stack([territory_to_embedding[tid] for tid in common_territories], axis=0)
+
+    level1_labels = []
+    dominant_values = []
+    for territory_id in common_territories:
+        clc_vector = territory_to_clc_vector[territory_id]
+        dominant_idx = int(np.argmax(clc_vector))
+        level1_labels.append(dominant_idx)
+        dominant_values.append(float(clc_vector[dominant_idx]))
+
+    level2_labels = np.zeros(len(common_territories), dtype=int)
+
+    for dominant_idx in sorted(set(level1_labels)):
+        member_indices = [i for i, label in enumerate(level1_labels) if label == dominant_idx]
+        if len(member_indices) < 2:
+            for i in member_indices:
+                level2_labels[i] = 0
+            continue
+
+        sub_embedding_matrix = embedding_matrix[member_indices]
+        n_subclusters = min(max_subclusters_per_group, len(member_indices))
+        if n_subclusters < 2:
+            for i in member_indices:
+                level2_labels[i] = 0
+            continue
+
+        kmeans = KMeans(n_clusters=n_subclusters, random_state=42, n_init=10)
+        sub_labels = kmeans.fit_predict(sub_embedding_matrix)
+        for local_idx, global_idx in enumerate(member_indices):
+            level2_labels[global_idx] = int(sub_labels[local_idx])
+
+    if use_tsne:
+        perplexity = min(30, max(2, len(embedding_matrix) - 1))
+        reducer = TSNE(n_components=2, random_state=42, perplexity=perplexity)
+        z = reducer.fit_transform(embedding_matrix)
+    else:
+        reducer = PCA(n_components=2)
+        z = reducer.fit_transform(embedding_matrix)
+
+    markers = ["o", "s", "^", "D", "P", "X", "v", "<", ">"]
+
+    plt.figure(figsize=(10, 8))
+    for subcluster_id in sorted(set(level2_labels)):
+        point_indices = [i for i, label in enumerate(level2_labels) if label == subcluster_id]
+        plt.scatter(
+            z[point_indices, 0],
+            z[point_indices, 1],
+            c=[level1_labels[i] for i in point_indices],
+            cmap="tab10",
+            s=55,
+            marker=markers[subcluster_id % len(markers)],
+            alpha=0.85,
+            edgecolors="black",
+            linewidths=0.3,
+            label=f"Level-2 cluster {subcluster_id}",
+        )
+
+    plt.title(title)
+    plt.xlabel("Component 1")
+    plt.ylabel("Component 2")
+    plt.colorbar(label="Dominant CLC class (Level 1)")
+    plt.legend()
+    plt.show()
+
+    territory_to_two_level_cluster = {}
+    for i, territory_id in enumerate(common_territories):
+        territory_to_two_level_cluster[territory_id] = {
+            "level1_clc_cluster": int(level1_labels[i]),
+            "level2_embedding_cluster": int(level2_labels[i]),
+            "dominant_clc_value": float(dominant_values[i]),
+        }
+
+    return territory_to_two_level_cluster
+
+
 
 def split_common_territories(common_territories, train_ratio=0.8, seed=42):
     territory_ids = sorted(list(common_territories))
@@ -157,7 +304,7 @@ def augment_snapshot(
     data,
     edge_drop_prob=0.1,
     feature_mask_prob=0.1,
-    static_feature_mask_prob=0.3,
+    static_feature_mask_prob=0,
     num_static_features=16,
 ):
     aug = copy.deepcopy(data)
@@ -197,7 +344,7 @@ def build_augmented_territory_batch(
     device,
     edge_drop_prob=0.1,
     feature_mask_prob=0.1,
-    static_feature_mask_prob=0.3,
+    static_feature_mask_prob=0,
     num_static_features=16,
 ):
     batch_snapshots = []
@@ -381,7 +528,7 @@ def train_self_supervised(
                 device,
                 edge_drop_prob=0.1,
                 feature_mask_prob=0.1,
-                static_feature_mask_prob=0.3,
+                static_feature_mask_prob=0,
                 num_static_features=16,
             )
             view2_batch = build_augmented_territory_batch(
@@ -390,7 +537,7 @@ def train_self_supervised(
                 device,
                 edge_drop_prob=0.1,
                 feature_mask_prob=0.1,
-                static_feature_mask_prob=0.3,
+                static_feature_mask_prob=0,
                 num_static_features=16,
             )
 
@@ -474,7 +621,7 @@ def evaluate_self_supervised(territory_groups, territory_ids, model, device):
             device,
             edge_drop_prob=0.1,
             feature_mask_prob=0.1,
-            static_feature_mask_prob=0.3,
+            static_feature_mask_prob=0,
             num_static_features=16,
         )
         view2_batch = build_augmented_territory_batch(
@@ -483,7 +630,7 @@ def evaluate_self_supervised(territory_groups, territory_ids, model, device):
             device,
             edge_drop_prob=0.1,
             feature_mask_prob=0.1,
-            static_feature_mask_prob=0.3,
+            static_feature_mask_prob=0,
             num_static_features=16,
         )
 
@@ -523,10 +670,17 @@ def main():
         verbose=False,
     )
 
+    print("Spring snapshots created.")
+    autumn_containers = build_episode_snapshot_containers(
+        ttl_path="./dataset/EnvironmentalDynamics-Autumn-Fribourg-tracesKG.ttl",
+        verbose=False,
+    )
+    print("Autumn snapshots created.")
+
     spring_records = spring_containers["flat_snapshots"]
-
-    all_records = spring_records 
-
+    autumn_records = autumn_containers["flat_snapshots"]
+    all_records = spring_records + autumn_records
+ 
     context_index_mappings = build_context_index_mappings(all_records)
     global_node_type_to_idx = build_global_node_type_to_idx(all_records)
     global_edge_type_to_idx = build_global_edge_type_to_idx(all_records)
@@ -538,18 +692,41 @@ def main():
         global_edge_type_to_idx=global_edge_type_to_idx,
         territory_class_mapping=None,
     )
-    print(spring_records[0])
-    print("------------------------------------------------------------------------")
-    print(spring_pyg_data[0])
-    print("------------------------------------------------------------------------")
-    torch.set_printoptions(
-        threshold=10_000_000,  # very large
-        linewidth=200,
-        precision=4,
-        sci_mode=False
+
+    autumn_pyg_data, _, _, _, _ = episode_snapshot_list_to_pyg(
+        autumn_records,
+        context_index_mappings=context_index_mappings,
+        global_node_type_to_idx=global_node_type_to_idx,
+        global_edge_type_to_idx=global_edge_type_to_idx,
+        territory_class_mapping=None,
     )
+    # print(spring_records[10])
+    # print("------------------------------------------------------------------------")
+    # print(spring_pyg_data[10])
+    # print("------------------------------------------------------------------------")
+    # torch.set_printoptions(
+    #     threshold=10_000_000,  # very large
+    #     linewidth=200,
+    #     precision=4,
+    #     sci_mode=False
+    # )
     
-    print(spring_pyg_data[0].x[spring_pyg_data[0].territory_local_index])
+    # print(spring_pyg_data[10].x[spring_pyg_data[10].territory_local_index])
+
+
+    # print(spring_records[11])
+    # print("------------------------------------------------------------------------")
+    # print(spring_pyg_data[11])
+    # print("------------------------------------------------------------------------")
+    # torch.set_printoptions(
+    #     threshold=10_000_000,  # very large
+    #     linewidth=200,
+    #     precision=4,
+    #     sci_mode=False
+    # )
+    
+    # print(spring_pyg_data[11].x[spring_pyg_data[11].territory_local_index])
+
 
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -558,10 +735,12 @@ def main():
     spring_feature_dims = sorted({int(data.x.shape[1]) for data in spring_pyg_data})
     print("Spring feature dimensions present across snapshots:", spring_feature_dims)
 
-    num_relations = int(max(int(data.edge_attr.max().item()) for data in (spring_pyg_data)) + 1)
-    num_territory_contexts = int(max(int(data.territory_context_index) for data in (spring_pyg_data)) + 1)
-    num_theme_contexts = int(max(int(data.theme_context_index) for data in (spring_pyg_data)) + 1)
-    num_episode_contexts = int(max(int(data.episode_context_index) for data in (spring_pyg_data)) + 1)
+    all_pyg_data = spring_pyg_data + autumn_pyg_data
+
+    num_relations = int(max(int(data.edge_attr.max().item()) for data in all_pyg_data) + 1)
+    num_territory_contexts = int(max(int(data.territory_context_index) for data in all_pyg_data) + 1)
+    num_theme_contexts = int(max(int(data.theme_context_index) for data in all_pyg_data) + 1)
+    num_episode_contexts = int(max(int(data.episode_context_index) for data in all_pyg_data) + 1)
 
     args = SimpleNamespace(
             model_type="RGCN",
@@ -593,8 +772,9 @@ def main():
     print("Number of Spring snapshots:", len(spring_pyg_data))
 
     spring_groups = group_snapshots_by_territory(spring_pyg_data)
+    autumn_groups = group_snapshots_by_territory(autumn_pyg_data)
+    common_territories = sorted(set(spring_groups.keys()) & set(autumn_groups.keys()))
 
-    common_territories = sorted(set(spring_groups.keys()))
     print("Number of common Spring/Autumn territories:", len(common_territories))
 
     train_territories, test_territories = split_common_territories(
@@ -608,7 +788,7 @@ def main():
 
 
     model, best_model, losses = train_self_supervised(
-        spring_groups,
+        autumn_groups,
         common_territories,
         args,
         device,
@@ -619,21 +799,21 @@ def main():
     print("Self-supervised training completed.")
     print("Minimum self-supervised loss:", min(losses))
 
-    # best_model.eval()
+    best_model.eval()
 
-    # with torch.no_grad():
-    #     spring_ids = sorted(spring_groups.keys())
+    with torch.no_grad():
+        spring_ids = sorted(spring_groups.keys())
 
-    #     spring_batch = build_alignment_batch(spring_groups, spring_ids, device)
-
-
-    #     spring_output = best_model(spring_batch)
+        spring_batch = build_alignment_batch(spring_groups, spring_ids, device)
 
 
-    #     spring_embeddings = {
-    #         tid: [spring_output["embeddings_by_territory"][tid].cpu()]
-    #         for tid in spring_ids
-    #     }
+        spring_output = best_model(spring_batch)
+
+
+        spring_embeddings = {
+            tid: [spring_output["embeddings_by_territory"][tid].cpu()]
+            for tid in spring_ids
+        }
 
     # territory_classes = plot_territory_embedding_clusters(
     #     spring_embeddings,
@@ -642,8 +822,17 @@ def main():
     #     n_clusters=5
     # )
 
+    two_level_clusters = plot_two_level_clc_embedding_clustering(
+        spring_records,
+        spring_embeddings,
+        title="Two-Level Clustering: Dominant CLC Class then Embedding Subclusters",
+        max_subclusters_per_group=3,
+        use_tsne=False,
+    )
+
     # print(territory_classes)
-    #return
+    print(two_level_clusters)
+    return
 
   
     test_metrics = evaluate_self_supervised(
