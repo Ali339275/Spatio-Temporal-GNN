@@ -16,7 +16,7 @@ class SpatioTemporalModel(nn.Module):
     """
     End-to-end model:
       1. Spatial encoder (R-GCN) on each thematic snapshot graph
-      2. Average thematic territory embeddings into one embedding per (territory, episode)
+      2. Group snapshot territory embeddings by territory and order them by episode index
       3. Learnable temporal encoding using delta_t
       4. Positional encoding + transformer over ordered episode embeddings for each territory
       5. Classifier on the last transformer output
@@ -87,74 +87,38 @@ class SpatioTemporalModel(nn.Module):
 
             record = {
                 "territory_id": snapshot.territory_id,
-                "episode_id": snapshot.episode_id,
+                "episode_index": snapshot.episode_index,
                 "start_time": int(snapshot.start_time),
                 "end_time": int(snapshot.end_time),
                 "embedding": territory_embedding,
-                "label": int(snapshot.y.item()) if hasattr(snapshot, "y") else None,
             }
-
-            # Optional episode index if present; otherwise it will be inferred from order later.
-            if hasattr(snapshot, "episode_context_index"):
-                record["episode_index"] = int(snapshot.episode_context_index)
-            elif hasattr(snapshot, "episode_index"):
-                record["episode_index"] = int(snapshot.episode_index)
 
             records.append(record)
 
         return records
 
-    def _aggregate_by_territory_episode(self, records: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    def _aggregate_by_territory(self, records: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
         """
-        Average all thematic embeddings belonging to the same (territory, episode).
+        Group snapshot embeddings by territory and sort each territory sequence
+        by episode_index so the temporal pipeline receives an ordered sequence.
+
+        Note:
+        - If the input snapshots are already merged at the episode level, this is enough.
+        - If there are still multiple records for the same (territory, episode), they should
+          be averaged before this stage.
         """
-        grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
-        territory_labels: Dict[str, int] = {}
+        grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
 
         for record in records:
-            full_episode_id = str(record["episode_id"])
-            short_episode_id = full_episode_id.split("-")[-1]
+            grouped[record["territory_id"]].append(record)
 
-            key = (record["territory_id"], short_episode_id)
-            grouped[key].append(record)
-
-            
-            if record["label"] is not None:
-                territory_labels[record["territory_id"]] = record["label"]
-
-        territory_episode_sequences: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-
-        for (territory_id, episode_id), items in grouped.items():
-            stacked = torch.stack([item["embedding"] for item in items], dim=0)
-            avg_embedding = stacked.mean(dim=0)
-            min_start_time = min(item["start_time"] for item in items)
-            max_end_time = max(item["end_time"] for item in items)
-
-            episode_index = None
-            for item in items:
-                if "episode_index" in item:
-                    episode_index = item["episode_index"]
-                    break
-
-            territory_episode_sequences[territory_id].append(
-                {
-                    "episode_id": episode_id,
-                    "episode_index": episode_index,
-                    "start_time": min_start_time,
-                    "end_time": max_end_time,
-                    "embedding": avg_embedding,
-                    "label": territory_labels.get(territory_id),
-                }
+        for territory_id in grouped:
+            grouped[territory_id] = sorted(
+                grouped[territory_id],
+                key=lambda item: item["episode_index"],
             )
 
-        # Sort episodes for each territory by start time; if episode_index is missing, assign by order.
-        for territory_id in territory_episode_sequences:
-            territory_episode_sequences[territory_id].sort(key=lambda x: x["start_time"])
-            for i, item in enumerate(territory_episode_sequences[territory_id], start=1):
-                if item["episode_index"] is None:
-                    item["episode_index"] = i
-
-        return territory_episode_sequences
+        return grouped
 
     def _yyyymmdd_to_ordinal(self, value: int) -> int:
         """
@@ -183,13 +147,6 @@ class SpatioTemporalModel(nn.Module):
 
         return torch.tensor(delta_t, device=device, dtype=dtype)
 
-    def _build_episode_indices(self, episode_sequence: List[Dict[str, Any]], device: torch.device) -> torch.Tensor:
-        """
-        Build the transformer positional indices from the episode index/order.
-        """
-        indices = [int(item["episode_index"]) for item in episode_sequence]
-        return torch.tensor(indices, device=device, dtype=torch.long)
-
     def forward(self, snapshots: List[Any]) -> Dict[str, Any]:
         if len(snapshots) == 0:
             raise ValueError("snapshots must be a non-empty list of PyG Data objects")
@@ -197,33 +154,33 @@ class SpatioTemporalModel(nn.Module):
         #using RGCN to calculate territory embedding from each snapshot
         records = self._extract_snapshot_territory_embeddings(snapshots)
 
-        #we calculate the mean embedding for each territory and episode
-        territory_episode_sequences = self._aggregate_by_territory_episode(records)
+        # Group snapshot embeddings by territory and preserve episode order for the temporal pipeline
+        territory_episode_sequences = self._aggregate_by_territory(records)
 
-        logits_list = []
-        labels_list = []
         territory_ids = []
         transformer_outputs: Dict[str, torch.Tensor] = {}
+        last_embeddings : Dict[str, torch.Tensor] = {}
         time_outputs: Dict[str, Dict[str, torch.Tensor]] = {}
 
         for territory_id, episode_sequence in territory_episode_sequences.items():
-            # [T, D]
+            # Ordered episode sequence for this territory: [T, D]
             episode_embeddings = torch.stack([item["embedding"] for item in episode_sequence], dim=0)
-
+            # last_embeddings[territory_id] = episode_embeddings.mean(dim=0)
             delta_t = self._build_delta_t(
                 episode_sequence,
                 device=episode_embeddings.device,
                 dtype=episode_embeddings.dtype,
             )
-            episode_indices = self._build_episode_indices(
-                episode_sequence,
+            episode_indices = torch.tensor(
+                [item["episode_index"] for item in episode_sequence],
                 device=episode_embeddings.device,
+                dtype=torch.long,
             )
 
             # 3) time-aware episode embeddings
             v_t, f_t = self.time_encoder(episode_embeddings, delta_t)
 
-            # 4) transformer with positional encoding based on episode index
+            # 4) transformer with positional encoding from the ordered episode_index values
             O = self.transformer(v_t, episode_indices)
 
             transformer_outputs[territory_id] = O
@@ -234,32 +191,25 @@ class SpatioTemporalModel(nn.Module):
                 "episode_indices": episode_indices,
             }
 
-            # 5) last contextualized episode embedding for classification
-            last_embedding = O[-1]
-            logits = self.post_mp(last_embedding)
-            logits_list.append(logits)
+            last_embeddings[territory_id] = O[-1]
+            # last_embeddings[territory_id] =O.mean(dim=0)
+   
 
             territory_ids.append(territory_id)
 
-            label = episode_sequence[0]["label"]
-            if label is None:
-                raise ValueError("Each territory sequence must carry a class label in snapshot.y")
-            labels_list.append(label)
 
 
-        logits_tensor = torch.stack(logits_list, dim=0)
-        labels_tensor = torch.tensor(labels_list, device=logits_tensor.device, dtype=torch.long)
+        embeddings_tensor = torch.stack([last_embeddings[tid] for tid in territory_ids], dim=0)
 
         return {
-            "logits": logits_tensor,
-            "labels": labels_tensor,
             "territory_ids": territory_ids,
-            "transformer_outputs": transformer_outputs,
-            "time_outputs": time_outputs,
+            "embeddings": embeddings_tensor,
+            "embeddings_by_territory": last_embeddings,
             "territory_episode_sequences": territory_episode_sequences,
         }
 
     def loss(self, model_output: Dict[str, Any]) -> torch.Tensor:
-        logits = model_output["logits"]
-        labels = model_output["labels"]
-        return F.cross_entropy(logits, labels)
+        raise NotImplementedError(
+            "SpatioTemporalModel is currently used as an encoder. "
+            "Compute the alignment/classification loss outside the model."
+        )

@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Set
 import hashlib
 import random
 import re
@@ -6,15 +6,35 @@ import torch
 from torch_geometric.data import Data
 import networkx as nx
 # Helper for context index mappings for learnable embeddings
-def build_territory_class_mapping(snapshot_records: List[dict], seed: int = 42) -> Dict[str, int]:
+def build_territory_class_mapping(snapshot_records: List[dict]) -> Dict[str, int]:
     """
-    Assign one stable random class in {0,1, 2, 3} to each territory.
+    Return the fixed Fribourg territory -> class mapping derived from clustering.
+    """
+    fribourg_classes = {'http://purl.org/traces/dataset/geo/CH2008': 0, 'http://purl.org/traces/dataset/geo/CH2011': 0, 'http://purl.org/traces/dataset/geo/CH2016': 2, 'http://purl.org/traces/dataset/geo/CH2022': 2, 'http://purl.org/traces/dataset/geo/CH2025': 0, 'http://purl.org/traces/dataset/geo/CH2027': 0, 'http://purl.org/traces/dataset/geo/CH2029': 3, 'http://purl.org/traces/dataset/geo/CH2035': 3, 'http://purl.org/traces/dataset/geo/CH2038': 3, 'http://purl.org/traces/dataset/geo/CH2041': 2, 'http://purl.org/traces/dataset/geo/CH2043': 3, 'http://purl.org/traces/dataset/geo/CH2044': 3, 'http://purl.org/traces/dataset/geo/CH2045': 2, 'http://purl.org/traces/dataset/geo/CH2050': 0, 'http://purl.org/traces/dataset/geo/CH2051': 2, 'http://purl.org/traces/dataset/geo/CH2053': 3, 'http://purl.org/traces/dataset/geo/CH2054': 2, 'http://purl.org/traces/dataset/geo/CH2055': 3, 'http://purl.org/traces/dataset/geo/CH2061': 1, 'http://purl.org/traces/dataset/geo/CH2063': 2, 'http://purl.org/traces/dataset/geo/CH2066': 1, 'http://purl.org/traces/dataset/geo/CH2067': 4, 'http://purl.org/traces/dataset/geo/CH2068': 2, 'http://purl.org/traces/dataset/geo/CH2072': 0, 'http://purl.org/traces/dataset/geo/CH2079': 1, 'http://purl.org/traces/dataset/geo/CH2086': 2, 'http://purl.org/traces/dataset/geo/CH2087': 2, 'http://purl.org/traces/dataset/geo/CH2089': 2, 'http://purl.org/traces/dataset/geo/CH2096': 2, 'http://purl.org/traces/dataset/geo/CH2097': 1, 'http://purl.org/traces/dataset/geo/CH2099': 3, 'http://purl.org/traces/dataset/geo/CH2102': 4, 'http://purl.org/traces/dataset/geo/CH2113': 1, 'http://purl.org/traces/dataset/geo/CH2114': 4, 'http://purl.org/traces/dataset/geo/CH2115': 4, 'http://purl.org/traces/dataset/geo/CH2117': 2, 'http://purl.org/traces/dataset/geo/CH2121': 0, 'http://purl.org/traces/dataset/geo/CH2122': 1, 'http://purl.org/traces/dataset/geo/CH2123': 3, 'http://purl.org/traces/dataset/geo/CH2124': 3, 'http://purl.org/traces/dataset/geo/CH2125': 1, 'http://purl.org/traces/dataset/geo/CH2128': 1, 'http://purl.org/traces/dataset/geo/CH2129': 1, 'http://purl.org/traces/dataset/geo/CH2130': 0, 'http://purl.org/traces/dataset/geo/CH2131': 1, 'http://purl.org/traces/dataset/geo/CH2134': 1, 'http://purl.org/traces/dataset/geo/CH2135': 2, 'http://purl.org/traces/dataset/geo/CH2137': 4, 'http://purl.org/traces/dataset/geo/CH2138': 0, 'http://purl.org/traces/dataset/geo/CH2140': 1, 'http://purl.org/traces/dataset/geo/CH2143': 3, 'http://purl.org/traces/dataset/geo/CH2145': 1, 'http://purl.org/traces/dataset/geo/CH2147': 1, 'http://purl.org/traces/dataset/geo/CH2148': 1, 'http://purl.org/traces/dataset/geo/CH2149': 1, 'http://purl.org/traces/dataset/geo/CH2152': 1, 'http://purl.org/traces/dataset/geo/CH2153': 4, 'http://purl.org/traces/dataset/geo/CH2155': 4, 'http://purl.org/traces/dataset/geo/CH2160': 1, 'http://purl.org/traces/dataset/geo/CH2162': 0, 'http://purl.org/traces/dataset/geo/CH2163': 0, 'http://purl.org/traces/dataset/geo/CH2173': 1, 'http://purl.org/traces/dataset/geo/CH2174': 1, 'http://purl.org/traces/dataset/geo/CH2175': 3, 'http://purl.org/traces/dataset/geo/CH2177': 4, 'http://purl.org/traces/dataset/geo/CH2183': 1, 'http://purl.org/traces/dataset/geo/CH2186': 4, 'http://purl.org/traces/dataset/geo/CH2194': 2, 'http://purl.org/traces/dataset/geo/CH2196': 3, 'http://purl.org/traces/dataset/geo/CH2197': 1, 'http://purl.org/traces/dataset/geo/CH2198': 2, 'http://purl.org/traces/dataset/geo/CH2200': 4, 'http://purl.org/traces/dataset/geo/CH2206': 3, 'http://purl.org/traces/dataset/geo/CH2208': 1, 'http://purl.org/traces/dataset/geo/CH2211': 1, 'http://purl.org/traces/dataset/geo/CH2216': 2, 'http://purl.org/traces/dataset/geo/CH2217': 4, 'http://purl.org/traces/dataset/geo/CH2220': 1, 'http://purl.org/traces/dataset/geo/CH2226': 4, 'http://purl.org/traces/dataset/geo/CH2228': 3, 'http://purl.org/traces/dataset/geo/CH2230': 2, 'http://purl.org/traces/dataset/geo/CH2233': 1, 'http://purl.org/traces/dataset/geo/CH2234': 1, 'http://purl.org/traces/dataset/geo/CH2235': 1, 'http://purl.org/traces/dataset/geo/CH2236': 4, 'http://purl.org/traces/dataset/geo/CH2237': 1, 'http://purl.org/traces/dataset/geo/CH2238': 1, 'http://purl.org/traces/dataset/geo/CH2250': 1, 'http://purl.org/traces/dataset/geo/CH2254': 3, 'http://purl.org/traces/dataset/geo/CH2257': 1, 'http://purl.org/traces/dataset/geo/CH2258': 3, 'http://purl.org/traces/dataset/geo/CH2261': 0, 'http://purl.org/traces/dataset/geo/CH2262': 1, 'http://purl.org/traces/dataset/geo/CH2265': 1, 'http://purl.org/traces/dataset/geo/CH2266': 3, 'http://purl.org/traces/dataset/geo/CH2271': 2, 'http://purl.org/traces/dataset/geo/CH2272': 3, 'http://purl.org/traces/dataset/geo/CH2274': 1, 'http://purl.org/traces/dataset/geo/CH2275': 3, 'http://purl.org/traces/dataset/geo/CH2276': 1, 'http://purl.org/traces/dataset/geo/CH2278': 1, 'http://purl.org/traces/dataset/geo/CH2284': 1, 'http://purl.org/traces/dataset/geo/CH2292': 4, 'http://purl.org/traces/dataset/geo/CH2293': 1, 'http://purl.org/traces/dataset/geo/CH2294': 1, 'http://purl.org/traces/dataset/geo/CH2295': 0, 'http://purl.org/traces/dataset/geo/CH2296': 4, 'http://purl.org/traces/dataset/geo/CH2299': 0, 'http://purl.org/traces/dataset/geo/CH2300': 1, 'http://purl.org/traces/dataset/geo/CH2301': 1, 'http://purl.org/traces/dataset/geo/CH2303': 0, 'http://purl.org/traces/dataset/geo/CH2304': 4, 'http://purl.org/traces/dataset/geo/CH2305': 1, 'http://purl.org/traces/dataset/geo/CH2306': 1, 'http://purl.org/traces/dataset/geo/CH2307': 4, 'http://purl.org/traces/dataset/geo/CH2308': 3, 'http://purl.org/traces/dataset/geo/CH2309': 3, 'http://purl.org/traces/dataset/geo/CH2321': 2, 'http://purl.org/traces/dataset/geo/CH2323': 1, 'http://purl.org/traces/dataset/geo/CH2325': 2, 'http://purl.org/traces/dataset/geo/CH2328': 1, 'http://purl.org/traces/dataset/geo/CH2333': 4, 'http://purl.org/traces/dataset/geo/CH2335': 0, 'http://purl.org/traces/dataset/geo/CH2336': 0, 'http://purl.org/traces/dataset/geo/CH2337': 1, 'http://purl.org/traces/dataset/geo/CH2338': 1, 'http://purl.org/traces/dataset/geo/CH2391': 3}
+    all_classes = {'http://purl.org/traces/dataset/geo/CH2008': 4, 'http://purl.org/traces/dataset/geo/CH2011': 4, 'http://purl.org/traces/dataset/geo/CH2016': 7, 'http://purl.org/traces/dataset/geo/CH2022': 2, 'http://purl.org/traces/dataset/geo/CH2025': 4, 'http://purl.org/traces/dataset/geo/CH2027': 4, 'http://purl.org/traces/dataset/geo/CH2029': 3, 'http://purl.org/traces/dataset/geo/CH2035': 3, 'http://purl.org/traces/dataset/geo/CH2038': 4, 'http://purl.org/traces/dataset/geo/CH2041': 7, 'http://purl.org/traces/dataset/geo/CH2043': 7, 'http://purl.org/traces/dataset/geo/CH2044': 3, 'http://purl.org/traces/dataset/geo/CH2045': 7, 'http://purl.org/traces/dataset/geo/CH2050': 4, 'http://purl.org/traces/dataset/geo/CH2051': 2, 'http://purl.org/traces/dataset/geo/CH2053': 3, 'http://purl.org/traces/dataset/geo/CH2054': 7, 'http://purl.org/traces/dataset/geo/CH2055': 2, 'http://purl.org/traces/dataset/geo/CH2061': 1, 'http://purl.org/traces/dataset/geo/CH2063': 7, 'http://purl.org/traces/dataset/geo/CH2066': 1, 'http://purl.org/traces/dataset/geo/CH2067': 4, 'http://purl.org/traces/dataset/geo/CH2068': 7, 'http://purl.org/traces/dataset/geo/CH2072': 4, 'http://purl.org/traces/dataset/geo/CH2079': 1, 'http://purl.org/traces/dataset/geo/CH2086': 7, 'http://purl.org/traces/dataset/geo/CH2087': 7, 'http://purl.org/traces/dataset/geo/CH2089': 7, 'http://purl.org/traces/dataset/geo/CH2096': 7, 'http://purl.org/traces/dataset/geo/CH2097': 1, 'http://purl.org/traces/dataset/geo/CH2099': 6, 'http://purl.org/traces/dataset/geo/CH2102': 4, 'http://purl.org/traces/dataset/geo/CH2113': 1, 'http://purl.org/traces/dataset/geo/CH2114': 4, 'http://purl.org/traces/dataset/geo/CH2115': 1, 'http://purl.org/traces/dataset/geo/CH2117': 7, 'http://purl.org/traces/dataset/geo/CH2121': 5, 'http://purl.org/traces/dataset/geo/CH2122': 1, 'http://purl.org/traces/dataset/geo/CH2123': 3, 'http://purl.org/traces/dataset/geo/CH2124': 6, 'http://purl.org/traces/dataset/geo/CH2125': 1, 'http://purl.org/traces/dataset/geo/CH2128': 1, 'http://purl.org/traces/dataset/geo/CH2129': 1, 'http://purl.org/traces/dataset/geo/CH2130': 2, 'http://purl.org/traces/dataset/geo/CH2131': 1, 'http://purl.org/traces/dataset/geo/CH2134': 0, 'http://purl.org/traces/dataset/geo/CH2135': 5, 'http://purl.org/traces/dataset/geo/CH2137': 0, 'http://purl.org/traces/dataset/geo/CH2138': 0, 'http://purl.org/traces/dataset/geo/CH2140': 1, 'http://purl.org/traces/dataset/geo/CH2143': 6, 'http://purl.org/traces/dataset/geo/CH2145': 1, 'http://purl.org/traces/dataset/geo/CH2147': 1, 'http://purl.org/traces/dataset/geo/CH2148': 1, 'http://purl.org/traces/dataset/geo/CH2149': 0, 'http://purl.org/traces/dataset/geo/CH2152': 1, 'http://purl.org/traces/dataset/geo/CH2153': 4, 'http://purl.org/traces/dataset/geo/CH2155': 4, 'http://purl.org/traces/dataset/geo/CH2160': 1, 'http://purl.org/traces/dataset/geo/CH2162': 0, 'http://purl.org/traces/dataset/geo/CH2163': 5, 'http://purl.org/traces/dataset/geo/CH2173': 1, 'http://purl.org/traces/dataset/geo/CH2174': 1, 'http://purl.org/traces/dataset/geo/CH2175': 6, 'http://purl.org/traces/dataset/geo/CH2177': 1, 'http://purl.org/traces/dataset/geo/CH2183': 1, 'http://purl.org/traces/dataset/geo/CH2186': 1, 'http://purl.org/traces/dataset/geo/CH2194': 7, 'http://purl.org/traces/dataset/geo/CH2196': 2, 'http://purl.org/traces/dataset/geo/CH2197': 2, 'http://purl.org/traces/dataset/geo/CH2198': 7, 'http://purl.org/traces/dataset/geo/CH2200': 1, 'http://purl.org/traces/dataset/geo/CH2206': 6, 'http://purl.org/traces/dataset/geo/CH2208': 1, 'http://purl.org/traces/dataset/geo/CH2211': 1, 'http://purl.org/traces/dataset/geo/CH2216': 7, 'http://purl.org/traces/dataset/geo/CH2217': 1, 'http://purl.org/traces/dataset/geo/CH2220': 0, 'http://purl.org/traces/dataset/geo/CH2226': 1, 'http://purl.org/traces/dataset/geo/CH2228': 6, 'http://purl.org/traces/dataset/geo/CH2230': 7, 'http://purl.org/traces/dataset/geo/CH2233': 1, 'http://purl.org/traces/dataset/geo/CH2234': 1, 'http://purl.org/traces/dataset/geo/CH2235': 1, 'http://purl.org/traces/dataset/geo/CH2236': 4, 'http://purl.org/traces/dataset/geo/CH2237': 1, 'http://purl.org/traces/dataset/geo/CH2238': 1, 'http://purl.org/traces/dataset/geo/CH2250': 1, 'http://purl.org/traces/dataset/geo/CH2254': 3, 'http://purl.org/traces/dataset/geo/CH2257': 1, 'http://purl.org/traces/dataset/geo/CH2258': 3, 'http://purl.org/traces/dataset/geo/CH2261': 7, 'http://purl.org/traces/dataset/geo/CH2262': 1, 'http://purl.org/traces/dataset/geo/CH2265': 1, 'http://purl.org/traces/dataset/geo/CH2266': 3, 'http://purl.org/traces/dataset/geo/CH2271': 2, 'http://purl.org/traces/dataset/geo/CH2272': 6, 'http://purl.org/traces/dataset/geo/CH2274': 2, 'http://purl.org/traces/dataset/geo/CH2275': 4, 'http://purl.org/traces/dataset/geo/CH2276': 1, 'http://purl.org/traces/dataset/geo/CH2278': 1, 'http://purl.org/traces/dataset/geo/CH2284': 1, 'http://purl.org/traces/dataset/geo/CH2292': 4, 'http://purl.org/traces/dataset/geo/CH2293': 1, 'http://purl.org/traces/dataset/geo/CH2294': 1, 'http://purl.org/traces/dataset/geo/CH2295': 4, 'http://purl.org/traces/dataset/geo/CH2296': 1, 'http://purl.org/traces/dataset/geo/CH2299': 0, 'http://purl.org/traces/dataset/geo/CH2300': 0, 'http://purl.org/traces/dataset/geo/CH2301': 1, 'http://purl.org/traces/dataset/geo/CH2303': 0, 'http://purl.org/traces/dataset/geo/CH2304': 1, 'http://purl.org/traces/dataset/geo/CH2305': 1, 'http://purl.org/traces/dataset/geo/CH2306': 1, 'http://purl.org/traces/dataset/geo/CH2307': 1, 'http://purl.org/traces/dataset/geo/CH2308': 6, 'http://purl.org/traces/dataset/geo/CH2309': 6, 'http://purl.org/traces/dataset/geo/CH2321': 7, 'http://purl.org/traces/dataset/geo/CH2323': 1, 'http://purl.org/traces/dataset/geo/CH2325': 5, 'http://purl.org/traces/dataset/geo/CH2328': 1, 'http://purl.org/traces/dataset/geo/CH2333': 4, 'http://purl.org/traces/dataset/geo/CH2335': 1, 'http://purl.org/traces/dataset/geo/CH2336': 5, 'http://purl.org/traces/dataset/geo/CH2337': 1, 'http://purl.org/traces/dataset/geo/CH2338': 1, 'http://purl.org/traces/dataset/geo/CH2391': 5, 'http://purl.org/traces/dataset/geo/CH5429': 6, 'http://purl.org/traces/dataset/geo/CH5430': 6, 'http://purl.org/traces/dataset/geo/CH5434': 0, 'http://purl.org/traces/dataset/geo/CH5701': 4, 'http://purl.org/traces/dataset/geo/CH5702': 0, 'http://purl.org/traces/dataset/geo/CH5703': 0, 'http://purl.org/traces/dataset/geo/CH5704': 3, 'http://purl.org/traces/dataset/geo/CH5705': 3, 'http://purl.org/traces/dataset/geo/CH5706': 4, 'http://purl.org/traces/dataset/geo/CH5707': 2, 'http://purl.org/traces/dataset/geo/CH5708': 7, 'http://purl.org/traces/dataset/geo/CH5709': 5, 'http://purl.org/traces/dataset/geo/CH5710': 7, 'http://purl.org/traces/dataset/geo/CH5711': 4, 'http://purl.org/traces/dataset/geo/CH5712': 2, 'http://purl.org/traces/dataset/geo/CH5713': 1, 'http://purl.org/traces/dataset/geo/CH5714': 6, 'http://purl.org/traces/dataset/geo/CH5715': 4, 'http://purl.org/traces/dataset/geo/CH5716': 4, 'http://purl.org/traces/dataset/geo/CH5717': 3, 'http://purl.org/traces/dataset/geo/CH5718': 3, 'http://purl.org/traces/dataset/geo/CH5719': 0, 'http://purl.org/traces/dataset/geo/CH5720': 3, 'http://purl.org/traces/dataset/geo/CH5721': 3, 'http://purl.org/traces/dataset/geo/CH5722': 6, 'http://purl.org/traces/dataset/geo/CH5723': 7, 'http://purl.org/traces/dataset/geo/CH5724': 2, 'http://purl.org/traces/dataset/geo/CH5725': 7, 'http://purl.org/traces/dataset/geo/CH5726': 0, 'http://purl.org/traces/dataset/geo/CH5727': 0, 'http://purl.org/traces/dataset/geo/CH5728': 4, 'http://purl.org/traces/dataset/geo/CH5729': 7, 'http://purl.org/traces/dataset/geo/CH5730': 6, 'http://purl.org/traces/dataset/geo/CH5731': 7, 'http://purl.org/traces/dataset/geo/CH5732': 4, 'http://purl.org/traces/dataset/geo/CH5852': 6, 'http://purl.org/traces/dataset/geo/CH5853': 3, 'http://purl.org/traces/dataset/geo/CH5854': 6, 'http://purl.org/traces/dataset/geo/CH5855': 3, 'http://purl.org/traces/dataset/geo/CH5856': 4, 'http://purl.org/traces/dataset/geo/CH5857': 6, 'http://purl.org/traces/dataset/geo/CH5858': 4, 'http://purl.org/traces/dataset/geo/CH5859': 3, 'http://purl.org/traces/dataset/geo/CH5860': 6, 'http://purl.org/traces/dataset/geo/CH5861': 2, 'http://purl.org/traces/dataset/geo/CH5862': 6, 'http://purl.org/traces/dataset/geo/CH5863': 3, 'http://purl.org/traces/dataset/geo/CH6601': 2, 'http://purl.org/traces/dataset/geo/CH6602': 1, 'http://purl.org/traces/dataset/geo/CH6603': 4, 'http://purl.org/traces/dataset/geo/CH6604': 6, 'http://purl.org/traces/dataset/geo/CH6605': 4, 'http://purl.org/traces/dataset/geo/CH6606': 1, 'http://purl.org/traces/dataset/geo/CH6607': 1, 'http://purl.org/traces/dataset/geo/CH6608': 2, 'http://purl.org/traces/dataset/geo/CH6609': 4, 'http://purl.org/traces/dataset/geo/CH6610': 4, 'http://purl.org/traces/dataset/geo/CH6611': 6, 'http://purl.org/traces/dataset/geo/CH6612': 2, 'http://purl.org/traces/dataset/geo/CH6613': 2, 'http://purl.org/traces/dataset/geo/CH6614': 1, 'http://purl.org/traces/dataset/geo/CH6615': 3, 'http://purl.org/traces/dataset/geo/CH6616': 2, 'http://purl.org/traces/dataset/geo/CH6617': 2, 'http://purl.org/traces/dataset/geo/CH6618': 2, 'http://purl.org/traces/dataset/geo/CH6619': 7, 'http://purl.org/traces/dataset/geo/CH6620': 4, 'http://purl.org/traces/dataset/geo/CH6621': 2, 'http://purl.org/traces/dataset/geo/CH6622': 1, 'http://purl.org/traces/dataset/geo/CH6623': 2, 'http://purl.org/traces/dataset/geo/CH6624': 4, 'http://purl.org/traces/dataset/geo/CH6625': 1, 'http://purl.org/traces/dataset/geo/CH6626': 6, 'http://purl.org/traces/dataset/geo/CH6627': 4, 'http://purl.org/traces/dataset/geo/CH6628': 2, 'http://purl.org/traces/dataset/geo/CH6629': 4, 'http://purl.org/traces/dataset/geo/CH6630': 2, 'http://purl.org/traces/dataset/geo/CH6631': 2, 'http://purl.org/traces/dataset/geo/CH6632': 1, 'http://purl.org/traces/dataset/geo/CH6633': 2, 'http://purl.org/traces/dataset/geo/CH6634': 2, 'http://purl.org/traces/dataset/geo/CH6635': 7, 'http://purl.org/traces/dataset/geo/CH6636': 1, 'http://purl.org/traces/dataset/geo/CH6637': 3, 'http://purl.org/traces/dataset/geo/CH6638': 1, 'http://purl.org/traces/dataset/geo/CH6639': 7, 'http://purl.org/traces/dataset/geo/CH6640': 2, 'http://purl.org/traces/dataset/geo/CH6641': 4, 'http://purl.org/traces/dataset/geo/CH6642': 4, 'http://purl.org/traces/dataset/geo/CH6643': 2, 'http://purl.org/traces/dataset/geo/CH6644': 5, 'http://purl.org/traces/dataset/geo/CH6645': 2, 'http://purl.org/traces/dataset/geo/FR01033': 5, 'http://purl.org/traces/dataset/geo/FR01044': 0, 'http://purl.org/traces/dataset/geo/FR01071': 4, 'http://purl.org/traces/dataset/geo/FR01078': 4, 'http://purl.org/traces/dataset/geo/FR01081': 0, 'http://purl.org/traces/dataset/geo/FR01082': 0, 'http://purl.org/traces/dataset/geo/FR01103': 1, 'http://purl.org/traces/dataset/geo/FR01104': 0, 'http://purl.org/traces/dataset/geo/FR01109': 5, 'http://purl.org/traces/dataset/geo/FR01114': 5, 'http://purl.org/traces/dataset/geo/FR01135': 0, 'http://purl.org/traces/dataset/geo/FR01143': 0, 'http://purl.org/traces/dataset/geo/FR01153': 0, 'http://purl.org/traces/dataset/geo/FR01158': 5, 'http://purl.org/traces/dataset/geo/FR01160': 2, 'http://purl.org/traces/dataset/geo/FR01173': 0, 'http://purl.org/traces/dataset/geo/FR01174': 5, 'http://purl.org/traces/dataset/geo/FR01180': 7, 'http://purl.org/traces/dataset/geo/FR01189': 0, 'http://purl.org/traces/dataset/geo/FR01209': 3, 'http://purl.org/traces/dataset/geo/FR01210': 0, 'http://purl.org/traces/dataset/geo/FR01215': 5, 'http://purl.org/traces/dataset/geo/FR01247': 0, 'http://purl.org/traces/dataset/geo/FR01257': 5, 'http://purl.org/traces/dataset/geo/FR01281': 1, 'http://purl.org/traces/dataset/geo/FR01288': 5, 'http://purl.org/traces/dataset/geo/FR01298': 5, 'http://purl.org/traces/dataset/geo/FR01308': 2, 'http://purl.org/traces/dataset/geo/FR01313': 1, 'http://purl.org/traces/dataset/geo/FR01354': 2, 'http://purl.org/traces/dataset/geo/FR01357': 5, 'http://purl.org/traces/dataset/geo/FR01360': 5, 'http://purl.org/traces/dataset/geo/FR01397': 4, 'http://purl.org/traces/dataset/geo/FR01399': 4, 'http://purl.org/traces/dataset/geo/FR01401': 5, 'http://purl.org/traces/dataset/geo/FR01419': 5, 'http://purl.org/traces/dataset/geo/FR01435': 1, 'http://purl.org/traces/dataset/geo/FR01436': 0, 'http://purl.org/traces/dataset/geo/FR01448': 0, 'http://purl.org/traces/dataset/geo/FR74001': 0, 'http://purl.org/traces/dataset/geo/FR74005': 7, 'http://purl.org/traces/dataset/geo/FR74007': 3, 'http://purl.org/traces/dataset/geo/FR74008': 2, 'http://purl.org/traces/dataset/geo/FR74012': 6, 'http://purl.org/traces/dataset/geo/FR74013': 2, 'http://purl.org/traces/dataset/geo/FR74015': 6, 'http://purl.org/traces/dataset/geo/FR74016': 0, 'http://purl.org/traces/dataset/geo/FR74018': 2, 'http://purl.org/traces/dataset/geo/FR74020': 0, 'http://purl.org/traces/dataset/geo/FR74021': 3, 'http://purl.org/traces/dataset/geo/FR74024': 5, 'http://purl.org/traces/dataset/geo/FR74025': 7, 'http://purl.org/traces/dataset/geo/FR74030': 0, 'http://purl.org/traces/dataset/geo/FR74031': 0, 'http://purl.org/traces/dataset/geo/FR74032': 0, 'http://purl.org/traces/dataset/geo/FR74033': 0, 'http://purl.org/traces/dataset/geo/FR74034': 0, 'http://purl.org/traces/dataset/geo/FR74040': 4, 'http://purl.org/traces/dataset/geo/FR74041': 0, 'http://purl.org/traces/dataset/geo/FR74042': 3, 'http://purl.org/traces/dataset/geo/FR74043': 0, 'http://purl.org/traces/dataset/geo/FR74044': 5, 'http://purl.org/traces/dataset/geo/FR74048': 3, 'http://purl.org/traces/dataset/geo/FR74049': 0, 'http://purl.org/traces/dataset/geo/FR74053': 3, 'http://purl.org/traces/dataset/geo/FR74057': 6, 'http://purl.org/traces/dataset/geo/FR74058': 0, 'http://purl.org/traces/dataset/geo/FR74059': 1, 'http://purl.org/traces/dataset/geo/FR74063': 5, 'http://purl.org/traces/dataset/geo/FR74069': 4, 'http://purl.org/traces/dataset/geo/FR74070': 0, 'http://purl.org/traces/dataset/geo/FR74073': 5, 'http://purl.org/traces/dataset/geo/FR74074': 3, 'http://purl.org/traces/dataset/geo/FR74082': 5, 'http://purl.org/traces/dataset/geo/FR74087': 4, 'http://purl.org/traces/dataset/geo/FR74090': 1, 'http://purl.org/traces/dataset/geo/FR74091': 0, 'http://purl.org/traces/dataset/geo/FR74094': 0, 'http://purl.org/traces/dataset/geo/FR74101': 7, 'http://purl.org/traces/dataset/geo/FR74105': 1, 'http://purl.org/traces/dataset/geo/FR74106': 0, 'http://purl.org/traces/dataset/geo/FR74114': 5, 'http://purl.org/traces/dataset/geo/FR74116': 6, 'http://purl.org/traces/dataset/geo/FR74118': 2, 'http://purl.org/traces/dataset/geo/FR74119': 2, 'http://purl.org/traces/dataset/geo/FR74121': 0, 'http://purl.org/traces/dataset/geo/FR74124': 4, 'http://purl.org/traces/dataset/geo/FR74126': 3, 'http://purl.org/traces/dataset/geo/FR74127': 1, 'http://purl.org/traces/dataset/geo/FR74129': 5, 'http://purl.org/traces/dataset/geo/FR74133': 6, 'http://purl.org/traces/dataset/geo/FR74134': 5, 'http://purl.org/traces/dataset/geo/FR74144': 4, 'http://purl.org/traces/dataset/geo/FR74145': 2, 'http://purl.org/traces/dataset/geo/FR74146': 7, 'http://purl.org/traces/dataset/geo/FR74150': 4, 'http://purl.org/traces/dataset/geo/FR74153': 0, 'http://purl.org/traces/dataset/geo/FR74154': 5, 'http://purl.org/traces/dataset/geo/FR74155': 5, 'http://purl.org/traces/dataset/geo/FR74156': 3, 'http://purl.org/traces/dataset/geo/FR74157': 5, 'http://purl.org/traces/dataset/geo/FR74158': 5, 'http://purl.org/traces/dataset/geo/FR74163': 0, 'http://purl.org/traces/dataset/geo/FR74164': 5, 'http://purl.org/traces/dataset/geo/FR74166': 6, 'http://purl.org/traces/dataset/geo/FR74171': 4, 'http://purl.org/traces/dataset/geo/FR74172': 3, 'http://purl.org/traces/dataset/geo/FR74175': 5, 'http://purl.org/traces/dataset/geo/FR74180': 4, 'http://purl.org/traces/dataset/geo/FR74185': 5, 'http://purl.org/traces/dataset/geo/FR74188': 5, 'http://purl.org/traces/dataset/geo/FR74191': 5, 'http://purl.org/traces/dataset/geo/FR74193': 3, 'http://purl.org/traces/dataset/geo/FR74197': 3, 'http://purl.org/traces/dataset/geo/FR74199': 2, 'http://purl.org/traces/dataset/geo/FR74200': 6, 'http://purl.org/traces/dataset/geo/FR74201': 4, 'http://purl.org/traces/dataset/geo/FR74203': 0, 'http://purl.org/traces/dataset/geo/FR74206': 0, 'http://purl.org/traces/dataset/geo/FR74210': 4, 'http://purl.org/traces/dataset/geo/FR74211': 4, 'http://purl.org/traces/dataset/geo/FR74212': 5, 'http://purl.org/traces/dataset/geo/FR74216': 4, 'http://purl.org/traces/dataset/geo/FR74218': 2, 'http://purl.org/traces/dataset/geo/FR74220': 3, 'http://purl.org/traces/dataset/geo/FR74222': 5, 'http://purl.org/traces/dataset/geo/FR74224': 4, 'http://purl.org/traces/dataset/geo/FR74229': 0, 'http://purl.org/traces/dataset/geo/FR74237': 0, 'http://purl.org/traces/dataset/geo/FR74238': 5, 'http://purl.org/traces/dataset/geo/FR74243': 4, 'http://purl.org/traces/dataset/geo/FR74244': 5, 'http://purl.org/traces/dataset/geo/FR74249': 7, 'http://purl.org/traces/dataset/geo/FR74250': 3, 'http://purl.org/traces/dataset/geo/FR74253': 0, 'http://purl.org/traces/dataset/geo/FR74260': 4, 'http://purl.org/traces/dataset/geo/FR74262': 3, 'http://purl.org/traces/dataset/geo/FR74263': 0, 'http://purl.org/traces/dataset/geo/FR74271': 5, 'http://purl.org/traces/dataset/geo/FR74279': 5, 'http://purl.org/traces/dataset/geo/FR74281': 2, 'http://purl.org/traces/dataset/geo/FR74286': 0, 'http://purl.org/traces/dataset/geo/FR74287': 5, 'http://purl.org/traces/dataset/geo/FR74288': 1, 'http://purl.org/traces/dataset/geo/FR74293': 6, 'http://purl.org/traces/dataset/geo/FR74295': 0, 'http://purl.org/traces/dataset/geo/FR74296': 4, 'http://purl.org/traces/dataset/geo/FR74298': 2, 'http://purl.org/traces/dataset/geo/FR74305': 2, 'http://purl.org/traces/dataset/geo/FR74308': 4, 'http://purl.org/traces/dataset/geo/FR74309': 4, 'http://purl.org/traces/dataset/geo/FR74312': 2, 'http://purl.org/traces/dataset/geo/FR74314': 2, 'http://purl.org/traces/dataset/geo/FR74315': 0}
+    territory_ids = {str(record["territory_id"]) for record in snapshot_records}
+    missing = sorted(territory_ids - set(all_classes.keys()))
+    if missing:
+        raise ValueError(f"Missing territory classes for: {missing}")
 
-    The same territory receives the same class across all its snapshots.
+    return {territory_id: all_classes[territory_id] for territory_id in territory_ids}
+
+
+# --- Helper for compact episode context key ---
+def _episode_context_key_from_record(record: dict) -> str:
     """
-    rng = random.Random(seed)
-    territory_ids = sorted({str(record["territory_id"]) for record in snapshot_records})
-    return {territory_id: rng.randint(0, 3) for territory_id in territory_ids}
+    Build a compact episode context key.
+
+    Priority:
+    1. explicit `episode_index` if present
+    2. suffix extracted from `episode_id`, e.g. `...-Episode2` -> `Episode2`
+    3. `UnknownEpisode`
+    """
+    if "episode_index" in record:
+        return str(record["episode_index"])
+    if "episode_id" in record:
+        return str(record["episode_id"]).split("-")[-1]
+    return "UnknownEpisode"
 
 # Helper for context index mappings for learnable embeddings
 def build_context_index_mappings(snapshot_records: List[dict]) -> Dict[str, Dict[str, int]]:
@@ -31,16 +51,7 @@ def build_context_index_mappings(snapshot_records: List[dict]) -> Dict[str, Dict
     territory_ids = sorted({str(record["territory_id"]) for record in snapshot_records})
     theme_ids = sorted({str(record.get("theme_id", "UnknownTheme")) for record in snapshot_records})
 
-    episode_values = set()
-    for record in snapshot_records:
-        if "episode_index" in record:
-            episode_values.add(str(record["episode_index"]))
-        elif "episode_id" in record:
-            episode_values.add(str(record["episode_id"]))
-        else:
-            episode_values.add("UnknownEpisode")
-    episode_values = sorted(episode_values)
-
+    episode_values = sorted({_episode_context_key_from_record(record) for record in snapshot_records})
 
     return {
         "territory": {value: i for i, value in enumerate(territory_ids)},
@@ -380,15 +391,261 @@ def _extract_event_branch_features_for_node(graph: nx.MultiDiGraph, node: str) -
 
 
 
+def _is_territory_node(graph: nx.MultiDiGraph, node: str) -> bool:
+    """
+    Return True if the node corresponds to the territory / territorial unit.
+    """
+    attrs = graph.nodes[node]
+    node_types = {str(t) for t in attrs.get("node_types", [])}
+    if "TerritorialUnit" in node_types or "sett:TerritorialUnit" in node_types:
+        return True
+
+    node_uri = str(attrs.get("node_uri", ""))
+    node_label = str(attrs.get("node_label", ""))
+    if "TerritorialUnit" in node_uri or "TerritorialUnit" in node_label:
+        return True
+
+    return False
+
+
+def _infer_territory_feature_names(snapshot_records: List[dict]) -> List[str]:
+    """
+    Infer a stable ordered list of territory static numeric feature names from snapshot records.
+    """
+    feature_names: Set[str] = set()
+    for record in snapshot_records:
+        territory_features = record.get("territory_static_features", {})
+        if not isinstance(territory_features, dict):
+            continue
+        for key, value in territory_features.items():
+            if _safe_float(value) is not None:
+                feature_names.add(str(key))
+    return sorted(feature_names)
+
+
+# --- CLC grouped feature helpers ---
+def _group_clc_features_into_five_main_classes(
+    clc_features: Optional[Dict[str, float]],
+) -> Dict[str, float]:
+    """
+    Aggregate detailed CLC indicators into five coarse classes.
+
+    Groups:
+    - clc_class_1: artificial surfaces      -> clc_11, clc_12, clc_13, clc_14
+    - clc_class_2: agricultural areas       -> clc_21, clc_22, clc_23, clc_24
+    - clc_class_3: forest/semi-natural      -> clc_31, clc_32, clc_33
+    - clc_class_4: wetlands                 -> clc_41
+    - clc_class_5: water bodies             -> clc_51
+    """
+    clc_features = clc_features or {}
+
+    grouped = {
+        "clc_class_1": 0.0,
+        "clc_class_2": 0.0,
+        "clc_class_3": 0.0,
+        "clc_class_4": 0.0,
+        "clc_class_5": 0.0,
+    }
+
+    group_mapping = {
+        "clc_class_1": ["clc_11", "clc_12", "clc_13", "clc_14"],
+        "clc_class_2": ["clc_21", "clc_22", "clc_23", "clc_24"],
+        "clc_class_3": ["clc_31", "clc_32", "clc_33"],
+        "clc_class_4": ["clc_41"],
+        "clc_class_5": ["clc_51"],
+    }
+
+    for grouped_name, detailed_names in group_mapping.items():
+        grouped[grouped_name] = float(
+            sum(float(_safe_float(clc_features.get(feature_name)) or 0.0) for feature_name in detailed_names)
+        )
+
+    return grouped
+
+
+def _infer_clc_group_feature_names(snapshot_records: List[dict]) -> List[str]:
+    """
+    Infer the stable ordered list of grouped CLC feature names.
+    """
+    feature_names: Set[str] = set()
+    for record in snapshot_records:
+        grouped_clc = _group_clc_features_into_five_main_classes(
+            record.get("territory_clc_2018_percentage_features", {})
+        )
+        for key, value in grouped_clc.items():
+            if _safe_float(value) is not None:
+                feature_names.add(str(key))
+    return sorted(feature_names)
+
+
+# --- Territory static feature normalization helpers ---
+def _compute_territory_feature_normalization_stats(
+    snapshot_records: List[dict],
+    territory_feature_names: List[str],
+) -> Dict[str, Dict[str, float]]:
+    """
+    Compute dataset-level z-score statistics for territory static features.
+
+    To avoid duplicating the same territory many times across snapshots, statistics are
+    computed using one feature vector per territory_id when available.
+    """
+    feature_values: Dict[str, List[float]] = {feature_name: [] for feature_name in territory_feature_names}
+    seen_territories: Set[str] = set()
+
+    for record in snapshot_records:
+        territory_id = str(record.get("territory_id", ""))
+        if territory_id in seen_territories:
+            continue
+        seen_territories.add(territory_id)
+
+        territory_features = record.get("territory_static_features", {})
+        if not isinstance(territory_features, dict):
+            continue
+
+        for feature_name in territory_feature_names:
+            numeric_value = _safe_float(territory_features.get(feature_name))
+            if numeric_value is not None:
+                feature_values[feature_name].append(float(numeric_value))
+
+    stats: Dict[str, Dict[str, float]] = {}
+    for feature_name in territory_feature_names:
+        values = feature_values[feature_name]
+        if not values:
+            stats[feature_name] = {"mean": 0.0, "std": 1.0}
+            continue
+
+        mean_value = float(sum(values) / len(values))
+        variance = float(sum((value - mean_value) ** 2 for value in values) / len(values))
+        std_value = variance ** 0.5
+        if std_value == 0.0:
+            std_value = 1.0
+
+        stats[feature_name] = {
+            "mean": mean_value,
+            "std": std_value,
+        }
+
+    return stats
+
+
+def _normalize_territory_feature_vector(
+    territory_static_features: Dict[str, float],
+    territory_feature_names: List[str],
+    territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+) -> List[float]:
+    """
+    Build a normalized territory static feature vector using z-score normalization.
+    Missing values default to 0.0 before normalization.
+    """
+    normalized_vector: List[float] = []
+
+    for feature_name in territory_feature_names:
+        raw_value = float(_safe_float(territory_static_features.get(feature_name)) or 0.0)
+
+        if territory_feature_stats is None:
+            normalized_vector.append(raw_value)
+            continue
+
+        feature_stats = territory_feature_stats.get(feature_name, {"mean": 0.0, "std": 1.0})
+        mean_value = float(feature_stats.get("mean", 0.0))
+        std_value = float(feature_stats.get("std", 1.0))
+        normalized_value = (raw_value - mean_value) / (std_value + 1e-8)
+        normalized_vector.append(normalized_value)
+
+    return normalized_vector
+
+
+# --- CLC grouped feature normalization helpers ---
+def _compute_clc_group_feature_normalization_stats(
+    snapshot_records: List[dict],
+    clc_group_feature_names: List[str],
+) -> Dict[str, Dict[str, float]]:
+    """
+    Compute dataset-level z-score statistics for the five grouped CLC percentage features.
+    One feature vector per territory is used to avoid duplicate counting across snapshots.
+    """
+    feature_values: Dict[str, List[float]] = {feature_name: [] for feature_name in clc_group_feature_names}
+    seen_territories: Set[str] = set()
+
+    for record in snapshot_records:
+        territory_id = str(record.get("territory_id", ""))
+        if territory_id in seen_territories:
+            continue
+        seen_territories.add(territory_id)
+
+        grouped_clc = _group_clc_features_into_five_main_classes(
+            record.get("territory_clc_2018_percentage_features", {})
+        )
+
+        for feature_name in clc_group_feature_names:
+            numeric_value = _safe_float(grouped_clc.get(feature_name))
+            if numeric_value is not None:
+                feature_values[feature_name].append(float(numeric_value))
+
+    stats: Dict[str, Dict[str, float]] = {}
+    for feature_name in clc_group_feature_names:
+        values = feature_values[feature_name]
+        if not values:
+            stats[feature_name] = {"mean": 0.0, "std": 1.0}
+            continue
+
+        mean_value = float(sum(values) / len(values))
+        variance = float(sum((value - mean_value) ** 2 for value in values) / len(values))
+        std_value = variance ** 0.5
+        if std_value == 0.0:
+            std_value = 1.0
+
+        stats[feature_name] = {
+            "mean": mean_value,
+            "std": std_value,
+        }
+
+    return stats
+
+
+def _normalize_clc_group_feature_vector(
+    clc_group_features: Dict[str, float],
+    clc_group_feature_names: List[str],
+    clc_group_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+) -> List[float]:
+    """
+    Build a normalized grouped CLC feature vector using z-score normalization.
+    Missing values default to 0.0 before normalization.
+    """
+    normalized_vector: List[float] = []
+
+    for feature_name in clc_group_feature_names:
+        raw_value = float(_safe_float(clc_group_features.get(feature_name)) or 0.0)
+
+        if clc_group_feature_stats is None:
+            normalized_vector.append(raw_value)
+            continue
+
+        feature_stats = clc_group_feature_stats.get(feature_name, {"mean": 0.0, "std": 1.0})
+        mean_value = float(feature_stats.get("mean", 0.0))
+        std_value = float(feature_stats.get("std", 1.0))
+        normalized_value = (raw_value - mean_value) / (std_value + 1e-8)
+        normalized_vector.append(normalized_value)
+
+    return normalized_vector
+
+
 def build_node_features(
     graph: nx.MultiDiGraph,
     node_order: List[str],
     node_type_to_idx: Dict[str, int],
+    territory_feature_names: Optional[List[str]] = None,
+    territory_static_features: Optional[Dict[str, float]] = None,
+    territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+    clc_group_feature_names: Optional[List[str]] = None,
+    territory_clc_2018_percentage_features: Optional[Dict[str, float]] = None,
+    clc_group_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> torch.Tensor:
     """
     Build a node feature matrix from:
     1) multi-hot node type encoding
     2) value-aware features extracted from `hasAttributeValue`
+    3) optional territory-level static numeric features injected only into the territory node
 
     This allows attribute nodes such as SegmentEndY / SegmentDuration / SegmentStartX
     to carry not only their RDF type, but also the attached numeric / temporal / string value.
@@ -396,8 +653,13 @@ def build_node_features(
     num_nodes = len(node_order)
     num_types = len(node_type_to_idx)
     num_value_features = 28
+    num_territory_features = len(territory_feature_names or [])
+    num_clc_group_features = len(clc_group_feature_names or [])
 
-    x = torch.zeros((num_nodes, num_types + num_value_features), dtype=torch.float)
+    x = torch.zeros(
+        (num_nodes, num_types + num_value_features + num_territory_features + num_clc_group_features),
+        dtype=torch.float,
+    )
 
     for i, node in enumerate(node_order):
         attrs = graph.nodes[node]
@@ -415,7 +677,31 @@ def build_node_features(
         value_features = _extract_value_features_for_node(graph, node)
         event_branch_features = _extract_event_branch_features_for_node(graph, node)
         combined_value_features = value_features + event_branch_features
-        x[i, num_types:] = torch.tensor(combined_value_features, dtype=torch.float)
+        x[i, num_types:num_types + num_value_features] = torch.tensor(combined_value_features, dtype=torch.float)
+
+        if _is_territory_node(graph, node):
+            territory_feature_vector = []
+            if territory_feature_names and territory_static_features:
+                territory_feature_vector = _normalize_territory_feature_vector(
+                    territory_static_features=territory_static_features,
+                    territory_feature_names=territory_feature_names,
+                    territory_feature_stats=territory_feature_stats,
+                )
+                territory_start = num_types + num_value_features
+                territory_end = territory_start + num_territory_features
+                x[i, territory_start:territory_end] = torch.tensor(territory_feature_vector, dtype=torch.float)
+
+            if clc_group_feature_names and territory_clc_2018_percentage_features is not None:
+                grouped_clc_features = _group_clc_features_into_five_main_classes(
+                    territory_clc_2018_percentage_features
+                )
+                clc_group_vector = _normalize_clc_group_feature_vector(
+                    clc_group_features=grouped_clc_features,
+                    clc_group_feature_names=clc_group_feature_names,
+                    clc_group_feature_stats=clc_group_feature_stats,
+                )
+                clc_start = num_types + num_value_features + num_territory_features
+                x[i, clc_start:] = torch.tensor(clc_group_vector, dtype=torch.float)
 
     return x
 
@@ -457,6 +743,10 @@ def snapshot_record_to_pyg_data(
     global_node_type_to_idx: Optional[Dict[str, int]] = None,
     global_edge_type_to_idx: Optional[Dict[str, int]] = None,
     territory_class_mapping: Optional[Dict[str, int]] = None,
+    territory_feature_names: Optional[List[str]] = None,
+    territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+    clc_group_feature_names: Optional[List[str]] = None,
+    clc_group_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> Data:
     """
     Convert one snapshot record into a PyTorch Geometric Data object.
@@ -477,7 +767,17 @@ def snapshot_record_to_pyg_data(
     node_type_to_idx = global_node_type_to_idx if global_node_type_to_idx is not None else _node_type_to_index(graph)
     edge_type_to_idx = global_edge_type_to_idx if global_edge_type_to_idx is not None else _edge_type_to_index(graph)
 
-    x = build_node_features(graph, node_order, node_type_to_idx)
+    x = build_node_features(
+        graph,
+        node_order,
+        node_type_to_idx,
+        territory_feature_names=territory_feature_names,
+        territory_static_features=snapshot_record.get("territory_static_features"),
+        territory_feature_stats=territory_feature_stats,
+        clc_group_feature_names=clc_group_feature_names,
+        territory_clc_2018_percentage_features=snapshot_record.get("territory_clc_2018_percentage_features"),
+        clc_group_feature_stats=clc_group_feature_stats,
+    )
     edge_index, edge_attr = build_edge_index_and_attr(graph, node_to_local_idx, edge_type_to_idx)
 
     data = Data(
@@ -488,10 +788,14 @@ def snapshot_record_to_pyg_data(
 
     data.num_type_features = len(node_type_to_idx)
     data.num_value_features = 28
+    data.num_territory_static_features = len(territory_feature_names or [])
+    data.num_clc_group_features = len(clc_group_feature_names or [])
 
     # Metadata needed later to retrieve the territory embedding
     data.territory_local_index = int(snapshot_record["territory_local_index"])
     data.territory_id = snapshot_record["territory_id"]
+    if "territory_compact_id" in snapshot_record:
+        data.territory_compact_id = snapshot_record["territory_compact_id"]
 
     if territory_class_mapping is not None:
         territory_key = str(snapshot_record["territory_id"])
@@ -529,13 +833,7 @@ def snapshot_record_to_pyg_data(
     if context_index_mappings is not None:
         territory_key = str(snapshot_record["territory_id"])
         theme_key = str(snapshot_record.get("theme_id", "UnknownTheme"))
-
-        if "episode_index" in snapshot_record:
-            episode_key = str(snapshot_record["episode_index"])
-        elif "episode_id" in snapshot_record:
-            episode_key = str(snapshot_record["episode_id"])
-        else:
-            episode_key = "UnknownEpisode"
+        episode_key = _episode_context_key_from_record(snapshot_record)
 
         data.territory_context_index = int(context_index_mappings["territory"][territory_key])
         data.theme_context_index = int(context_index_mappings["theme"][theme_key])
@@ -552,52 +850,158 @@ def snapshot_record_to_pyg_data(
     return data
 
 
-def thematic_snapshot_list_to_pyg(flat_snapshots: List[dict]) -> List[Data]:
+def thematic_snapshot_list_to_pyg(
+    flat_snapshots: List[dict],
+    context_index_mappings: Optional[Dict[str, Dict[str, int]]] = None,
+    global_node_type_to_idx: Optional[Dict[str, int]] = None,
+    global_edge_type_to_idx: Optional[Dict[str, int]] = None,
+    territory_class_mapping: Optional[Dict[str, int]] = None,
+    territory_feature_names: Optional[List[str]] = None,
+    territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+    clc_group_feature_names: Optional[List[str]] = None,
+    clc_group_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+) -> Tuple[List[Data], Dict[str, Dict[str, int]], Dict[str, int], Dict[str, int], Dict[str, int]]:
     """
     Convert the thematic flat snapshot list into a list of PyG Data objects.
 
-    Each Data object also receives integer context indices for territory/theme/episode,
-    so the model can later create learnable context embeddings with nn.Embedding.
-    """
-    context_index_mappings = build_context_index_mappings(flat_snapshots)
-    global_node_type_to_idx = build_global_node_type_to_idx(flat_snapshots)
-    global_edge_type_to_idx = build_global_edge_type_to_idx(flat_snapshots)
-    territory_class_mapping = build_territory_class_mapping(flat_snapshots)
+    If shared mappings are provided, they are reused as-is.
+    If they are omitted, they are built from `flat_snapshots` and returned.
 
-    return [
+    Returns
+    -------
+    pyg_data : List[Data]
+        Converted PyG snapshots.
+    context_index_mappings : dict
+        Shared territory/theme/episode index mappings actually used.
+    global_node_type_to_idx : dict
+        Shared node-type mapping actually used.
+    global_edge_type_to_idx : dict
+        Shared edge-type mapping actually used.
+    territory_class_mapping : dict
+        Territory label mapping actually used.
+    """
+    if context_index_mappings is None:
+        context_index_mappings = build_context_index_mappings(flat_snapshots)
+    if global_node_type_to_idx is None:
+        global_node_type_to_idx = build_global_node_type_to_idx(flat_snapshots)
+    if global_edge_type_to_idx is None:
+        global_edge_type_to_idx = build_global_edge_type_to_idx(flat_snapshots)
+    if territory_class_mapping is None:
+        territory_class_mapping = build_territory_class_mapping(flat_snapshots)
+    if territory_feature_names is None:
+        territory_feature_names = _infer_territory_feature_names(flat_snapshots)
+    if territory_feature_stats is None:
+        territory_feature_stats = _compute_territory_feature_normalization_stats(
+            flat_snapshots,
+            territory_feature_names,
+        )
+    if clc_group_feature_names is None:
+        clc_group_feature_names = _infer_clc_group_feature_names(flat_snapshots)
+    if clc_group_feature_stats is None:
+        clc_group_feature_stats = _compute_clc_group_feature_normalization_stats(
+            flat_snapshots,
+            clc_group_feature_names,
+        )
+
+    pyg_data = [
         snapshot_record_to_pyg_data(
             record,
             context_index_mappings=context_index_mappings,
             global_node_type_to_idx=global_node_type_to_idx,
             global_edge_type_to_idx=global_edge_type_to_idx,
             territory_class_mapping=territory_class_mapping,
+            territory_feature_names=territory_feature_names,
+            territory_feature_stats=territory_feature_stats,
+            clc_group_feature_names=clc_group_feature_names,
+            clc_group_feature_stats=clc_group_feature_stats,
         )
         for record in flat_snapshots
     ]
 
+    return (
+        pyg_data,
+        context_index_mappings,
+        global_node_type_to_idx,
+        global_edge_type_to_idx,
+        territory_class_mapping,
+    )
 
-def episode_snapshot_list_to_pyg(episode_snapshot_records: List[dict]) -> List[Data]:
+
+def episode_snapshot_list_to_pyg(
+    episode_snapshot_records: List[dict],
+    context_index_mappings: Optional[Dict[str, Dict[str, int]]] = None,
+    global_node_type_to_idx: Optional[Dict[str, int]] = None,
+    global_edge_type_to_idx: Optional[Dict[str, int]] = None,
+    territory_class_mapping: Optional[Dict[str, int]] = None,
+    territory_feature_names: Optional[List[str]] = None,
+    territory_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+    clc_group_feature_names: Optional[List[str]] = None,
+    clc_group_feature_stats: Optional[Dict[str, Dict[str, float]]] = None,
+) -> Tuple[List[Data], Dict[str, Dict[str, int]], Dict[str, int], Dict[str, int], Dict[str, int]]:
     """
     Convert the merged episode snapshot list into a list of PyG Data objects.
 
-    Each Data object also receives integer context indices for territory/theme/episode,
-    so the model can later create learnable context embeddings with nn.Embedding.
-    """
-    context_index_mappings = build_context_index_mappings(episode_snapshot_records)
-    global_node_type_to_idx = build_global_node_type_to_idx(episode_snapshot_records)
-    global_edge_type_to_idx = build_global_edge_type_to_idx(episode_snapshot_records)
-    territory_class_mapping = build_territory_class_mapping(episode_snapshot_records)
+    If shared mappings are provided, they are reused as-is.
+    If they are omitted, they are built from `episode_snapshot_records` and returned.
 
-    return [
+    Returns
+    -------
+    pyg_data : List[Data]
+        Converted PyG snapshots.
+    context_index_mappings : dict
+        Shared territory/theme/episode index mappings actually used.
+    global_node_type_to_idx : dict
+        Shared node-type mapping actually used.
+    global_edge_type_to_idx : dict
+        Shared edge-type mapping actually used.
+    territory_class_mapping : dict
+        Territory label mapping actually used.
+    """
+    if context_index_mappings is None:
+        context_index_mappings = build_context_index_mappings(episode_snapshot_records)
+    if global_node_type_to_idx is None:
+        global_node_type_to_idx = build_global_node_type_to_idx(episode_snapshot_records)
+    if global_edge_type_to_idx is None:
+        global_edge_type_to_idx = build_global_edge_type_to_idx(episode_snapshot_records)
+    if territory_class_mapping is None:
+        territory_class_mapping = build_territory_class_mapping(episode_snapshot_records)
+    if territory_feature_names is None:
+        territory_feature_names = _infer_territory_feature_names(episode_snapshot_records)
+    if territory_feature_stats is None:
+        territory_feature_stats = _compute_territory_feature_normalization_stats(
+            episode_snapshot_records,
+            territory_feature_names,
+        )
+    if clc_group_feature_names is None:
+        clc_group_feature_names = _infer_clc_group_feature_names(episode_snapshot_records)
+    if clc_group_feature_stats is None:
+        clc_group_feature_stats = _compute_clc_group_feature_normalization_stats(
+            episode_snapshot_records,
+            clc_group_feature_names,
+        )
+
+    pyg_data = [
         snapshot_record_to_pyg_data(
             record,
             context_index_mappings=context_index_mappings,
             global_node_type_to_idx=global_node_type_to_idx,
             global_edge_type_to_idx=global_edge_type_to_idx,
             territory_class_mapping=territory_class_mapping,
+            territory_feature_names=territory_feature_names,
+            territory_feature_stats=territory_feature_stats,
+            clc_group_feature_names=clc_group_feature_names,
+            clc_group_feature_stats=clc_group_feature_stats,
         )
         for record in episode_snapshot_records
     ]
+
+    return (
+        pyg_data,
+        context_index_mappings,
+        global_node_type_to_idx,
+        global_edge_type_to_idx,
+        territory_class_mapping,
+    )
 
 
 def flatten_episode_snapshots(episode_snapshots: Dict[str, Dict[int, dict]]) -> List[dict]:

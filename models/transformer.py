@@ -120,6 +120,7 @@ class TerritoryEpisodeTransformer(nn.Module):
 
         pos = self.pos_encoder(episode_indices)   # [B, T, D]
         x = episode_embeddings + pos              # v'_t = v_t + Pos_t
+        # x = episode_embeddings            # v'_t = v_t + Pos_t
         O = self.encoder(x, src_key_padding_mask=padding_mask)
 
         if squeeze_back:
