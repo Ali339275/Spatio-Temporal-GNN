@@ -56,14 +56,15 @@ class RGNNStack(torch.nn.Module):
 
         # Learnable snapshot-level context embeddings.
         self.context_dim = getattr(args, "context_dim", 8)
-        self.num_territory_contexts = getattr(args, "num_territory_contexts", None)
+        # self.num_territory_contexts = getattr(args, "num_territory_contexts", None)
         self.num_theme_contexts = getattr(args, "num_theme_contexts", None)
         self.num_episode_contexts = getattr(args, "num_episode_contexts", None)
 
         if self.use_context_embeddings:
             if (
-                self.num_territory_contexts is None
-                or self.num_theme_contexts is None
+                # self.num_territory_contexts is None
+                # or self.num_theme_contexts is None
+                self.num_theme_contexts is None
                 or self.num_episode_contexts is None
             ):
                 raise ValueError(
@@ -71,18 +72,19 @@ class RGNNStack(torch.nn.Module):
                     "num_episode_contexts when use_context_embeddings=True."
                 )
 
-            self.territory_context_emb = nn.Embedding(
-                self.num_territory_contexts, self.context_dim
-            )
+            # self.territory_context_emb = nn.Embedding(
+            #     self.num_territory_contexts, self.context_dim
+            # )
             self.theme_context_emb = nn.Embedding(
                 self.num_theme_contexts, self.context_dim
             )
             self.episode_context_emb = nn.Embedding(
                 self.num_episode_contexts, self.context_dim
             )
-            augmented_input_dim = input_dim + 3 * self.context_dim
+            # augmented_input_dim = input_dim + 3 * self.context_dim
+            augmented_input_dim = input_dim + 2 * self.context_dim
         else:
-            self.territory_context_emb = None
+            # self.territory_context_emb = None
             self.theme_context_emb = None
             self.episode_context_emb = None
             augmented_input_dim = input_dim
@@ -115,9 +117,9 @@ class RGNNStack(torch.nn.Module):
         num_nodes = x.size(0)
         device = x.device
 
-        territory_idx = torch.tensor(
-            [data.territory_context_index], dtype=torch.long, device=device
-        )
+        # territory_idx = torch.tensor(
+        #     [data.territory_context_index], dtype=torch.long, device=device
+        # )
         theme_idx = torch.tensor(
             [data.theme_context_index], dtype=torch.long, device=device
         )
@@ -125,11 +127,12 @@ class RGNNStack(torch.nn.Module):
             [data.episode_context_index], dtype=torch.long, device=device
         )
 
-        territory_vec = self.territory_context_emb(territory_idx)
+        # territory_vec = self.territory_context_emb(territory_idx)
         theme_vec = self.theme_context_emb(theme_idx)
         episode_vec = self.episode_context_emb(episode_idx)
 
-        context_vec = torch.cat([territory_vec, theme_vec, episode_vec], dim=-1)
+        # context_vec = torch.cat([territory_vec, theme_vec, episode_vec], dim=-1)
+        context_vec = torch.cat([theme_vec, episode_vec], dim=-1)
         context_matrix = context_vec.repeat(num_nodes, 1)
         augmented_x = torch.cat([x, context_matrix], dim=-1)
         return augmented_x

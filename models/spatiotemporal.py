@@ -74,87 +74,51 @@ class SpatioTemporalModel(nn.Module):
             nn.Dropout(args.dropout),
             nn.Linear(hidden_dim, output_dim),
         )
-
     def _extract_snapshot_territory_embeddings(self, snapshots: List[Any]) -> List[Dict[str, Any]]:
-        """
-        Run the spatial encoder on each snapshot and extract the territory node embedding.
-        """
-        records: List[Dict[str, Any]] = []
+            """
+            Run the spatial encoder on each snapshot and extract the territory node embedding.
+            """
+            records: List[Dict[str, Any]] = []
 
-        for snapshot in snapshots:
-            node_embeddings = self.spatial_encoder(snapshot)
-            territory_embedding = node_embeddings[snapshot.territory_local_index]
+            for snapshot in snapshots:
+                node_embeddings = self.spatial_encoder(snapshot)
+                territory_embedding = node_embeddings[snapshot.territory_local_index]
 
-            record = {
-                "territory_id": snapshot.territory_id,
-                "episode_id": snapshot.episode_id,
-                "start_time": int(snapshot.start_time),
-                "end_time": int(snapshot.end_time),
-                "embedding": territory_embedding,
-                "label": int(snapshot.y.item()) if hasattr(snapshot, "y") else None,
-            }
-
-            # Optional episode index if present; otherwise it will be inferred from order later.
-            if hasattr(snapshot, "episode_context_index"):
-                record["episode_index"] = int(snapshot.episode_context_index)
-            elif hasattr(snapshot, "episode_index"):
-                record["episode_index"] = int(snapshot.episode_index)
-
-            records.append(record)
-
-        return records
-
-    def _aggregate_by_territory_episode(self, records: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
-        """
-        Average all thematic embeddings belonging to the same (territory, episode).
-        """
-        grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
-        territory_labels: Dict[str, int] = {}
-
-        for record in records:
-            full_episode_id = str(record["episode_id"])
-            short_episode_id = full_episode_id.split("-")[-1]
-
-            key = (record["territory_id"], short_episode_id)
-            grouped[key].append(record)
-
-            
-            if record["label"] is not None:
-                territory_labels[record["territory_id"]] = record["label"]
-
-        territory_episode_sequences: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-
-        for (territory_id, episode_id), items in grouped.items():
-            stacked = torch.stack([item["embedding"] for item in items], dim=0)
-            avg_embedding = stacked.mean(dim=0)
-            min_start_time = min(item["start_time"] for item in items)
-            max_end_time = max(item["end_time"] for item in items)
-
-            episode_index = None
-            for item in items:
-                if "episode_index" in item:
-                    episode_index = item["episode_index"]
-                    break
-
-            territory_episode_sequences[territory_id].append(
-                {
-                    "episode_id": episode_id,
-                    "episode_index": episode_index,
-                    "start_time": min_start_time,
-                    "end_time": max_end_time,
-                    "embedding": avg_embedding,
-                    "label": territory_labels.get(territory_id),
+                record = {
+                    "territory_id": snapshot.territory_id,
+                    "episode_index": snapshot.episode_index,
+                    "start_time": int(snapshot.start_time),
+                    "end_time": int(snapshot.end_time),
+                    "label": snapshot.territory_class,
+                    "embedding": territory_embedding,
                 }
-            )
 
-        # Sort episodes for each territory by start time; if episode_index is missing, assign by order.
-        for territory_id in territory_episode_sequences:
-            territory_episode_sequences[territory_id].sort(key=lambda x: x["start_time"])
-            for i, item in enumerate(territory_episode_sequences[territory_id], start=1):
-                if item["episode_index"] is None:
-                    item["episode_index"] = i
+                records.append(record)
 
-        return territory_episode_sequences
+            return records
+
+    def _aggregate_by_territory(self, records: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+            """
+            Group snapshot embeddings by territory and sort each territory sequence
+            by episode_index so the temporal pipeline receives an ordered sequence.
+
+            Note:
+            - If the input snapshots are already merged at the episode level, this is enough.
+            - If there are still multiple records for the same (territory, episode), they should
+            be averaged before this stage.
+            """
+            grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+
+            for record in records:
+                grouped[record["territory_id"]].append(record)
+
+            for territory_id in grouped:
+                grouped[territory_id] = sorted(
+                    grouped[territory_id],
+                    key=lambda item: item["episode_index"],
+                )
+
+            return grouped
 
     def _yyyymmdd_to_ordinal(self, value: int) -> int:
         """
@@ -198,7 +162,7 @@ class SpatioTemporalModel(nn.Module):
         records = self._extract_snapshot_territory_embeddings(snapshots)
 
         #we calculate the mean embedding for each territory and episode
-        territory_episode_sequences = self._aggregate_by_territory_episode(records)
+        territory_episode_sequences = self._aggregate_by_territory(records)
 
         logits_list = []
         labels_list = []
